@@ -168,6 +168,28 @@ tbody tr:hover{background:var(--glass2)}
 .map3d{position:relative;height:min(64vh,560px);min-height:380px;border-radius:21px;overflow:hidden;background:radial-gradient(120% 90% at 50% 0%,#14406A,#081220 72%)}
 .map3d canvas{width:100%;height:100%;display:block;touch-action:pan-y;cursor:grab}
 #maplabels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.sheet{box-sizing:border-box}.sheet input,.sheet select,.sheet textarea{max-width:100%;box-sizing:border-box}
+.planrows{display:flex;flex-direction:column;gap:10px}.planrow{display:grid;grid-template-columns:30px minmax(0,1.15fr) minmax(0,1fr) 30px;gap:10px;align-items:start;padding:12px;border:1px solid var(--line);border-radius:16px;background:var(--surface2);animation:rise .3s both}
+.planrow[hidden]{display:none}.planrow .fld{margin:0;min-width:0}.planrow .fld input{width:100%;min-width:0}.planrow .pn{width:28px;height:28px;border-radius:50%;background:var(--navy);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px;margin-top:24px}
+.planrow .px{margin-top:24px;width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer}
+.plansum{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:16px;border:1px solid var(--line);background:var(--surface2)}.plansum .bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}.plansum .bar i{display:block;height:100%;border-radius:8px;transition:width .3s}
+.plansum b{font-size:15px}.plansum.over{border-color:var(--crit)}.plansum.full{border-color:var(--ok)}
+@media (max-width:480px){.planrow{grid-template-columns:30px minmax(0,1fr) 30px}.planrow .fld{grid-column:2}.planrow .px{grid-column:3;grid-row:1}}
+.chatwrap{display:flex;flex-direction:column;gap:12px}.chatsups{display:flex;flex-wrap:wrap;gap:8px}.chatsups button{position:relative}
+.thread{display:flex;flex-direction:column;gap:8px;max-height:52vh;min-height:220px;overflow:auto;padding:6px 2px}
+.bub{max-width:78%;padding:9px 13px;border-radius:16px;background:var(--surface2);border:1px solid var(--line);align-self:flex-start;animation:rise .3s both}
+.bub.me{align-self:flex-end;background:var(--navy);color:#fff;border-color:transparent}.bub small{display:block;font-size:11px;opacity:.7;margin-bottom:2px}.bub p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.chatbar{display:flex;gap:8px}.chatbar textarea{flex:1;min-height:46px;max-height:140px;resize:vertical}
+.day{align-self:center;font-size:11px;color:var(--muted);padding:2px 10px}
+.splash{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(900px 600px at 80% 0,#1f4a6b 0,transparent 60%),radial-gradient(800px 600px at 0 100%,#0f6a57 0,transparent 55%),#0f2136;color:#fff;transition:opacity .6s}
+.splash.out{opacity:0;pointer-events:none}.splash .in{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;max-width:520px}
+.splash .lg{animation:pop .8s cubic-bezier(.2,1.4,.4,1) both}.splash h1{font-size:15px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;opacity:.8;margin:0;animation:rise .7s .25s both}
+.splash h2{font-size:clamp(28px,6vw,44px);margin:0;line-height:1.1;animation:rise .7s .4s both}.splash .who2{font-size:18px;font-weight:600;padding:8px 18px;border-radius:999px;background:rgba(95,207,173,.18);border:1px solid rgba(95,207,173,.5);color:#bff3e2;animation:rise .7s .6s both}
+.splash p{margin:0;opacity:.8;animation:rise .7s .8s both}.splash .btn{animation:rise .7s 1s both}
+.splash .roadln{position:relative;width:min(420px,80vw);height:34px;border-bottom:2px dashed rgba(255,255,255,.35);animation:rise .7s .7s both}
+.splash .roadln span{position:absolute;bottom:2px;left:0;animation:drive 2.6s .8s cubic-bezier(.4,0,.2,1) both;color:#5FCFAD}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}@keyframes drive{from{left:0}to{left:calc(100% - 34px)}}
+@media (prefers-reduced-motion:reduce){.splash *{animation:none!important}.splash .roadln span{left:calc(100% - 34px)}}
 .maplegend{display:flex;flex-wrap:wrap;gap:6px 14px;padding:10px 14px;font-size:12px;color:var(--muted)}.maplegend span{display:inline-flex;align-items:center;gap:6px}.maplegend i{width:12px;height:12px;border-radius:3px;display:inline-block}.ml.road{font-style:italic;font-weight:500;font-size:10px;color:#3a4652;text-shadow:0 0 3px #fff,0 0 3px #fff;opacity:.85}
 .ml{position:absolute;left:0;top:0;white-space:nowrap;font-size:11px;font-weight:600;color:#DCE8F5;text-shadow:0 1px 3px #000;padding:2px 6px;will-change:transform}
 .ml.fac{background:rgba(95,207,173,.92);color:#07261F;text-shadow:none;border-radius:999px;padding:4px 10px;font-size:12px}
@@ -385,7 +407,7 @@ const ROLES={
  supplier:{label:'Supplier',icon:'truck',desc:'Sees the delivery plan, confirms it and submits shipments.'}
 };
 const PERM={ // each department changes only its own data
- importOrders:['planning','procurement'],createPO:['procurement'],editPO:['planning','procurement'],cancel:[],assignPO:['procurement'],manage:['procurement'],contract:['procurement'],callOff:['planning'],viewContracts:['procurement','planning'],viewMap:['planning','procurement','warehouse'],
+ importOrders:['planning','procurement'],createPO:['procurement'],editPO:['planning','procurement'],cancel:[],assignPO:['procurement'],manage:['procurement'],contract:['procurement'],callOff:['planning'],viewContracts:['procurement','planning'],viewMap:['planning','procurement','warehouse'],chat:['planning','procurement'],
  createRequest:['planning'],editPlan:['planning'],shipment:['supplier'],gate:['warehouse'],receive:['warehouse'],quality:['quality'],
  viewPlans:['planning','procurement','supplier'],viewGate:['warehouse','quality'],viewSuppliers:['procurement','planning'],viewAudit:['procurement','planning']
 };
@@ -428,7 +450,7 @@ function queuePush(){if(!syncOn())return;setDirty(true);clearTimeout(pushT);push
 async function syncPush(){if(!syncOn()||!ses.key)return;try{setSync('busy');const v=await rpc('sg_push',{p_k:SYNC.w,p_data:store.get(),p_version:syncV});if(v>0){setV(v);setDirty(false);setSync('ok');liveTell();portalPublish()}else await adopt(true)}catch(e){setSync('offline')}}
 async function adopt(conflict){const a=await rpc('sg_pull',{p_k:SYNC.w}),row=a&&a[0];if(!row)return;
  try{const v=JSON.parse(row.data),pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},ses.key,unb64(v.ct));S=JSON.parse(new TextDecoder().decode(pt));ses.salt=unb64(v.salt);ses.slots=v.users||{};migrate();store.set(row.data);if(ses.user){const u=me();if(!u){lock();toast('Your sign-in was removed by the admin.');return}if(u.role!==ses.role||(u.supplier||null)!==ses.supplier){ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk'}}setV(row.version);setDirty(false);
-  if(conflict)closeSheet();if(ses.role)render();setSync('ok');toast(conflict?'A colleague saved at the same moment. Their version is loaded, so repeat your last change.':'Updated with the team’s latest changes.')}
+  if(conflict)closeSheet();if(ses.role){const ci=$('#chatInp'),foc=ci&&document.activeElement===ci;render();if(foc){const n=$('#chatInp');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}}}setSync('ok');toast(conflict?'A colleague saved at the same moment. Their version is loaded, so repeat your last change.':'Updated with the team’s latest changes.')}
  catch(e){lock();toast('The team workspace now uses a different passphrase. Unlock it with the new one.')}}
 async function syncTick(){if(!syncOn()||!ses.key||!ses.role||document.hidden||ticking)return;ticking=true;try{const v=await rpc('sg_version',{p_k:SYNC.w});
   if(v>syncV){if($('#modal').innerHTML){setTimeout(syncTick,1500);return}await adopt(dirty)}else if(dirty)await syncPush();else setSync('ok')}catch(e){setSync('offline')}finally{ticking=false}}
@@ -471,13 +493,14 @@ async function pEnc(aes,o){const iv=crypto.getRandomValues(new Uint8Array(12));r
 async function pDec(aes,o){return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(o.iv)},aes,unb64(o.ct))))}
 async function pushAny(cfg,k,data){let v=await rpc('sg_version',{p_k:k},cfg);for(let i=0;i<3;i++){const r=await rpc('sg_push',{p_k:k,p_data:data,p_version:v},cfg);if(r>0)return r;v=-r}return 0}
 function portalView(sup){const pick=r=>{const o={};for(const f of PFIELDS)if(r[f]!==undefined)o[f]=r[f];return o};
- return{supplier:sup,records:S.records.filter(r=>r.supplier===sup&&r.po&&!r.cancelled).map(pick),supLoc:{[sup]:S.supLoc[sup]},supInfo:{[sup]:(S.supInfo||{})[sup]},sites:S.sites,rules:S.rules||{},audit:S.audit.filter(e=>e.sup===sup&&PSEE.test(e.text)).slice(0,80).map(e=>({t:e.t,role:e.role,who:e.role==='supplier'?e.who:ROLES[e.role]?ROLES[e.role].label:'',text:e.text,ref:e.ref,sup}))}}
+ return{supplier:sup,chat:thread(sup).slice(-150),records:S.records.filter(r=>r.supplier===sup&&r.po&&!r.cancelled).map(pick),supLoc:{[sup]:S.supLoc[sup]},supInfo:{[sup]:(S.supInfo||{})[sup]},sites:S.sites,rules:S.rules||{},audit:S.audit.filter(e=>e.sup===sup&&PSEE.test(e.text)).slice(0,80).map(e=>({t:e.t,role:e.role,who:e.role==='supplier'?e.who:ROLES[e.role]?ROLES[e.role].label:'',text:e.text,ref:e.ref,sup}))}}
 async function portalPublish(){if(!syncOn()||!ses.key||!S||!S.portal)return;for(const[sup,p]of Object.entries(S.portal)){if(!S.suppliers.includes(sup))continue;try{const view=portalView(sup),h=await sha(JSON.stringify(view));if(pubDone[sup]===h)continue;const ks=await portalKeys(p.s);view.at=new Date().toISOString();if(await pushAny(SYNC,ks.out,JSON.stringify(await pEnc(ks.aes,view))))pubDone[sup]=h}catch(e){}}}
 async function portalOff(sec){try{const ks=await portalKeys(sec);await pushAny(SYNC,ks.out,'{"off":1}')}catch(e){}}
 async function portalLink(sup){const p=S.portal[sup];return location.origin+location.pathname+'#p='+btoa(JSON.stringify({u:SYNC.u,k:SYNC.k,s:p.s,i:await inboxKey(SYNC.w)})).replace(/=+$/,'')}
 const cleanStr=(x,n)=>String(x==null?'':x).slice(0,n||60);
 function applyPortal(sup,o){const note=(r,text)=>S.audit.unshift({t:new Date().toISOString(),role:'supplier',who:'Supplier ('+sup+')',text,ref:r?(r.po||r.id):'',sup});
  if(o.kind==='hello'){const p=S.portal[sup];p.devs=p.devs||{};if(!p.devs[o.dev]){const first=!Object.keys(p.devs).length;p.devs[o.dev]={first:new Date().toISOString(),ua:cleanStr(o.ua,40)};note(null,'Supplier portal opened on a new device: '+cleanStr(o.ua,40));if(!first)accessAlert(`${sup}: the supplier portal link was opened on another device (${cleanStr(o.ua,40)}). If you did not expect this, reset the link.`)}p.last=new Date().toISOString();return true}
+ if(o.kind==='chat'){const text=cleanStr(o.text,1000).trim(),id=cleanStr(o.mid,16);if(!text||!id)return false;S.chat=S.chat||{};const th=S.chat[sup]=S.chat[sup]||[];if(th.some(m=>m.id===id))return false;th.push({id,t:new Date().toISOString(),from:'supplier',who:sup,text});S.chat[sup]=th.slice(-300);return true}
  const r=S.records.find(x=>x.id===o.id);if(!r||r.supplier!==sup||r.cancelled)return false;const st=stage(r);
  if(o.kind==='confirm'){if(st!=='ordered'||r.confirmed)return false;r.confirmed=new Date().toISOString();note(r,`Supplier confirmed delivery: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);return true}
  if(o.kind==='ship'){const v=o.shipment||{},q=+v.qty;if(!['ordered','submitted','transit'].includes(st)||!isDate(v.dispatch)||!isDate(v.eta)||!(q>0)||q>r.qty*1.1||v.eta<v.dispatch)return false;const had=!!r.shipment,tm=/^\d\d:\d\d$/.test(String(v.at||'').slice(11,16))?String(v.at).slice(11,16):'08:00';
@@ -503,11 +526,45 @@ async function portalLoad(first){let row;try{if(!first){const v=await rpc('sg_ve
  if($('#modal').innerHTML&&!first){pVer=-1;return}
  pBase={};for(const r of view.records){pBase[r.id]={confirmed:r.confirmed,shipment:r.shipment};const pd=pPending[r.id];if(pd){if(r.confirmed)delete pd.confirmed;else if(pd.confirmed)r.confirmed=pd.confirmed;if(pd.ship){if(JSON.stringify(r.shipment||null)===pd.ship)delete pd.ship;else r.shipment=JSON.parse(pd.ship)}}r.history=r.history||[]}
  let seen={};try{seen=JSON.parse(localStorage.getItem('supplygate.pseen')||'{}')}catch(e){}
- S={records:view.records,suppliers:[view.supplier],supLoc:view.supLoc||{},supInfo:view.supInfo||{},sites:view.sites,audit:view.audit||[],rules:view.rules,recent:[],seenSup:seen,seenProc:'',seq:0,users:[]};migrate();
- ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';render()}
+ const ch=(view.chat||[]).slice();pChat=pChat.filter(m=>!ch.some(x=>x.id===m.id));pChat.forEach(m=>ch.push(m));
+ S={chat:{[view.supplier]:ch},records:view.records,suppliers:[view.supplier],supLoc:view.supLoc||{},supInfo:view.supInfo||{},sites:view.sites,audit:view.audit||[],rules:view.rules,recent:[],seenSup:seen,seenProc:'',seq:0,users:[]};migrate();
+ ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';document.title=view.supplier+' · Beyti Supply Gate';render();if(first)splash(view.supplier)}
 async function portalBoot(cfg){PORTAL=cfg;try{localStorage.setItem('supplygate.portal',JSON.stringify(cfg))}catch(e){}pKeys=await portalKeys(cfg.s);
  $('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<b>SupplyGate</b></div><p class="muted" style="margin:0">Opening your supplier portal…</p></div></div>`;
  await portalLoad(true);if(S){portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);setInterval(()=>{if(!document.hidden&&S)portalLoad(false)},5000)}}
+/* ---------- delivery plan form: one tidy row per delivery, with a running total ---------- */
+function planLayout(r){const frm=$('#frm'),fld=id=>$('#f_'+id).closest('.fld'),tools=frm.querySelector('.tools'),box=document.createElement('div');box.className='planrows';
+ [1,2,3,4].forEach(i=>{const row=document.createElement('div');row.className='planrow';row.dataset.i=i;row.hidden=i>1;row.innerHTML=`<div class="pn" aria-hidden="true">${i}</div>`;const d=fld('d'+i),q=fld('q'+i);
+  d.querySelector('label').textContent='Delivery '+i+' date';q.querySelector('label').textContent='Quantity ('+r.unit+')';row.append(d,q);
+  if(i>1){const x=document.createElement('button');x.type='button';x.className='px';x.dataset.act='planDel';x.dataset.i=i;x.setAttribute('aria-label','Remove delivery '+i);x.textContent='×';row.append(x)}box.append(row)});
+ frm.insertBefore(box,tools);const add=document.createElement('button');add.type='button';add.className='btn sm';add.id='planAdd';add.dataset.act='planAdd';add.style.alignSelf='flex-start';add.textContent='+ Add another delivery';frm.insertBefore(add,tools);
+ const sum=document.createElement('div');sum.id='planSum';sum.className='plansum';sum.dataset.total=r.qty;sum.dataset.unit=r.unit;sum.setAttribute('aria-live','polite');frm.insertBefore(sum,tools);planSum()}
+function planSum(){const el=$('#planSum');if(!el)return;const total=+el.dataset.total,u=el.dataset.unit,rows=[...document.querySelectorAll('.planrow:not([hidden])')],sum=rows.reduce((a,row)=>a+(+$('#f_q'+row.dataset.i).value||0),0),left=Math.round((total-sum)*1000)/1000,pct=Math.min(100,Math.round(sum/total*100));
+ el.className='plansum'+(left<0?' over':left===0?' full':'');el.innerHTML=`<b>${fmtQ(sum,u)} planned of ${fmtQ(total,u)}</b><div class="bar"><i style="width:${pct}%;background:${left<0?'var(--crit)':left===0?'var(--ok)':'var(--warn)'}"></i></div><span class="muted">${left<0?fmtQ(-left,u)+' more than the PO. Reduce a quantity.':left===0?'The whole PO is planned in '+plural(rows.length,'delivery')+'.':fmtQ(left,u)+' not planned yet. It stays waiting for a plan.'}</span>`;
+ const add=$('#planAdd');if(add)add.hidden=rows.length>=4}
+
+/* ---------- chat between Planning or Procurement and one supplier ---------- */
+let pChat=[],chatN=-1;
+const thread=sup=>(S.chat&&S.chat[sup])||[];
+const pSeen=()=>{try{return localStorage.getItem('supplygate.pchat')||''}catch(e){return''}};
+function chatUnread(sup){if(!S)return 0;if(ses.portalMode)return thread(ses.supplier).filter(m=>m.from!=='supplier'&&m.t>pSeen()).length;if(!can('chat'))return 0;
+ const one=n=>thread(n).filter(m=>m.from==='supplier'&&m.t>(((S.chatSeen||{})[n]||{})[ses.role]||'')).length;return sup?one(sup):S.suppliers.reduce((a,n)=>a+one(n),0)}
+function chatSeen(sup){if(ses.portalMode){try{localStorage.setItem('supplygate.pchat',new Date().toISOString())}catch(e){}return}if(!chatUnread(sup))return;S.chatSeen=S.chatSeen||{};(S.chatSeen[sup]=S.chatSeen[sup]||{})[ses.role]=new Date().toISOString();save()}
+function chatSend(){const el=$('#chatInp'),text=(el?el.value:'').trim().slice(0,1000);if(!text)return;const sup=ses.portalMode?ses.supplier:ui.chatSup;if(!sup)return;
+ const m={id:rndHex(6),t:new Date().toISOString(),from:ses.role,who:ses.portalMode?sup:(me()?me().name+', ':'')+ROLES[ses.role].label,text};S.chat=S.chat||{};(S.chat[sup]=S.chat[sup]||[]).push(m);S.chat[sup]=S.chat[sup].slice(-300);ui.chatDraft='';
+ if(ses.portalMode){pChat.push(m);chatSeen();render();portalSend([{kind:'chat',mid:m.id,text}]).then(ok=>{if(!ok)toast('Message not sent. Check your internet connection.')})}else{chatSeen(sup);save();render()}}
+function vChat(){const port=ses.portalMode;if(!port&&!S.suppliers.length)return head('Supplier chat','')+'<section class="card panel"><p class="muted" style="margin:0">No suppliers yet.</p></section>';
+ if(!port&&!S.suppliers.includes(ui.chatSup))ui.chatSup=S.suppliers.slice().sort((a,b)=>chatUnread(b)-chatUnread(a)||((thread(b).slice(-1)[0]||{}).t||'').localeCompare((thread(a).slice(-1)[0]||{}).t||''))[0];
+ const sup=port?ses.supplier:ui.chatSup,ms=thread(sup),mine=m=>port?m.from==='supplier':m.from!=='supplier';let day='';
+ const bubbles=ms.map(m=>{const d=m.t.slice(0,10),hd=d!==day?`<div class="day">${d===today()?'Today':fmt(d)}</div>`:'';day=d;return hd+`<div class="bub ${mine(m)?'me':''}"><small>${esc(port&&m.from!=='supplier'?'Beyti '+ROLES[m.from].label:m.who)} · ${t12(hm24(new Date(m.t)))}</small><p>${esc(m.text)}</p></div>`}).join('');
+ return head(port?'Messages':'Supplier chat',port?'Write to the Beyti Planning and Procurement teams.':'Planning and Procurement write to one supplier at a time. Each supplier sees only its own conversation.')+
+ `<section class="card panel chatwrap">${port?'':`<div class="chatsups">${S.suppliers.map(n=>`<button class="btn sm ${n===sup?'pri':''}" data-act="chatSup" data-s="${esc(n)}">${esc(n)}${chatUnread(n)?` <span class="badge">${chatUnread(n)}</span>`:''}</button>`).join('')}</div>${(S.portal||{})[sup]?'':'<div class="banner">This supplier has no portal link yet, so they cannot read messages. Admin creates the link in Admin tools.</div>'}`}
+ <div class="thread" id="chatThread" aria-live="polite">${bubbles||`<p class="muted" style="margin:auto">No messages yet. ${port?'Write the first one below.':'Start the conversation with '+esc(sup)+'.'}</p>`}</div>
+ <div class="chatbar"><textarea id="chatInp" maxlength="1000" placeholder="${port?'Write to Beyti…':'Write to '+esc(sup)+'…'}" aria-label="Message">${esc(ui.chatDraft||'')}</textarea><button class="btn pri" data-act="chatSend">${ic('mail',18)}Send</button></div></section>`}
+function splash(name){if(sessionStorage.getItem('sg.splash'))return;try{sessionStorage.setItem('sg.splash','1')}catch(e){}const d=document.createElement('div');d.className='splash';d.setAttribute('role','dialog');d.setAttribute('aria-label','Welcome');
+ d.innerHTML=`<div class="in"><div class="lg">${LOGO(84)}</div><h1>Welcome to</h1><h2>Beyti Supply Gate</h2><div class="who2">${esc(name)}</div><div class="roadln"><span>${ic('truck',30)}</span></div><p>Your delivery plan, shipments and messages with Beyti, in one place.</p><button class="btn pri" type="button">Open my portal</button></div>`;
+ document.body.appendChild(d);const go=()=>{d.classList.add('out');setTimeout(()=>d.remove(),700)};d.querySelector('button').onclick=go;d.querySelector('button').focus();setTimeout(go,6500)}
+
 /* ---------- access alarms: new devices, wrong-password bursts, portal links opened elsewhere ---------- */
 let alertN=-1;
 function accessAlert(text){S.access=S.access||[];S.access.unshift({t:new Date().toISOString(),text});S.access=S.access.slice(0,60)}
@@ -790,12 +847,13 @@ function navItems(){const n=[['desk','My desk']];
  if(can('viewPlans'))n.push(['plans',ses.role==='supplier'?'Delivery plan':'Delivery plans']);
  if(can('viewGate'))n.push(['gate','Gate log']);
  if(can('viewContracts'))n.push(['contracts','Contracts']);
- if(ses.portalMode){n.push(['settings','Settings']);return n}
+ if(can('chat')&&!ses.portalMode)n.push(['chat','Supplier chat']);
+ if(ses.portalMode){n.push(['chat','Messages'],['settings','Settings']);return n}
  n.push(['register','Deliveries']);if(can('viewMap')||ses.admin)n.push(['map','Live map']);
  if(can('importOrders'))n.push(['import','SAP import']);
  if(can('viewSuppliers'))n.push(['suppliers','Accuracy']);n.push(['more',ses.admin?'Export, log, security':can('viewAudit')?'Export and log':'Export'],['settings','Settings']);if(ses.admin)n.unshift(['admin','Admin tools']);return n}
 let lastView='';
-const viewHtml=al=>({desk:vDesk,plans:vPlans,gate:vGate,import:vImport,map:vMap,register:vRegister,suppliers:vSuppliers,contracts:vContracts,more:vMore,settings:vSettings,admin:vAdmin}[ui.view])(al);
+const viewHtml=al=>({desk:vDesk,plans:vPlans,gate:vGate,import:vImport,map:vMap,register:vRegister,suppliers:vSuppliers,contracts:vContracts,chat:vChat,more:vMore,settings:vSettings,admin:vAdmin}[ui.view])(al);
 const LIVE=['register','plans','gate']; // pages that filter themselves as you type
 const searchBar=()=>`<div class="gsearch"><span class="gico">${ic('search',20)}</span><input id="q" type="search" autocomplete="off" placeholder="Search PO, material, supplier, truck, batch" aria-label="Search everything" value="${esc(ui.q)}"><button class="gx" data-act="gclear" aria-label="Clear search" ${ui.q?'':'hidden'}>×</button><div id="gres" hidden></div></div>`;
 function remember(){const q=ui.q.trim();if(q.length<2)return;S.recent=S.recent||{};const a=(S.recent[ses.role]||[]).filter(x=>x.toLowerCase()!==q.toLowerCase());a.unshift(q);S.recent[ses.role]=a.slice(0,6);save()}
@@ -808,16 +866,18 @@ function gres(show){const el=$('#gres');if(!el)return;const q=ui.q.trim(),rec=((
   if(!h)h='<small>Nothing matches. Try a PO number, a material or a supplier name.</small>'}
  el.innerHTML=h;el.hidden=!(show&&h)}
 function render(){
+ if(S&&ses.role&&(ses.portalMode||can('chat'))){const n=chatUnread();if(chatN>=0&&n>chatN&&ui.view!=='chat')setTimeout(()=>{toast(ses.portalMode?'New message from Beyti.':'New message from a supplier.');beep()},60);chatN=n}
  if(S&&!ses.portalMode&&(ses.admin||!ses.user)){const n=unseenAccess();if(alertN>=0&&n>alertN){setTimeout(()=>{toast('Security alert: '+S.access[0].text);beep()},50)}alertN=n}
  if(!navItems().some(n=>n[0]===ui.view))ui.view=ses.admin?'admin':'desk';
  const al=insights();
- $('#root').innerHTML=`<div class="app"><aside class="side"><div class="brand">${LOGO(34)}<b>SupplyGate</b></div>
- <nav class="nav" aria-label="Main">${navItems().map(([k,t])=>`<button data-act="nav" data-view="${k}" ${ui.view===k?'aria-current="page"':''}>${ic(k==='contracts'?'handshake':k)}<span>${t}</span>${k==='desk'&&al.length?`<span class="badge">${al.length}</span>`:''}</button>`).join('')}</nav>
+ $('#root').innerHTML=`<div class="app"><aside class="side"><div class="brand">${LOGO(34)}${ses.portalMode?`<div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis">${esc(ses.supplier)}</b><span class="muted" style="font-size:12px">Beyti Supply Gate</span></div>`:'<b>SupplyGate</b>'}</div>
+ <nav class="nav" aria-label="Main">${navItems().map(([k,t])=>`<button data-act="nav" data-view="${k}" ${ui.view===k?'aria-current="page"':''}>${ic(k==='contracts'?'handshake':k==='chat'?'mail':k)}<span>${t}</span>${k==='desk'&&al.length?`<span class="badge">${al.length}</span>`:k==='chat'&&chatUnread()?`<span class="badge">${chatUnread()}</span>`:''}</button>`).join('')}</nav>
  <div class="who">${syncOn()?`<span id="syncchip" class="chip ${syncState==='ok'?'c-ok':'c-warn'}">${SYNCTXT[syncState==='off'?'busy':syncState]}</span>`:''}<div>${ses.admin?'<span class="chip c-info">Admin</span><br>':''}${ses.user?'<b>'+esc(me().name)+'</b><br>':''}<${ses.user?'span':'b'}>${ROLES[ses.role].label}</${ses.user?'span':'b'}>${ses.role==='supplier'?'<br>'+esc(ses.supplier):''}</div><div style="display:${ses.portalMode?'none':'flex'};gap:8px">${ses.user?`<button class="btn sm" data-act="myPass" aria-label="Change my password">${ic('admin',16)}<span>Password</span></button>`:`<button class="btn sm" data-act="switch" aria-label="Switch department">${ic('swap',16)}<span>Switch</span></button>`}<button class="btn sm" data-act="lock" aria-label="Lock">${ic('lock',16)}</button></div></div></aside>
  <main class="main${ui.view!==lastView?' enter':''}" id="main"></main></div>`;lastView=ui.view;
  const m=$('#main');
  m.innerHTML='<div id="alarm">'+alarmHtml()+'</div>'+(storageOk?'':'<div class="banner">This browser is blocking storage, so changes last only until you close the page.</div>')+(S.sample?`<div class="banner">Sample data is loaded so you can explore. ${can('manage')?'<button class="rowbtn" data-act="clearSample">Remove sample data</button>':''}</div>`:'')+searchBar()+'<div id="vbody">'+viewHtml(al)+'</div>';
  if(ui.view==='map')initMap();
+ if(ui.view==='chat'){const th=$('#chatThread');if(th)th.scrollTop=th.scrollHeight;if(ses.portalMode){if(chatUnread()){chatSeen();chatN=0}}else if(ui.chatSup&&chatUnread(ui.chatSup)){chatSeen(ui.chatSup);chatN=chatUnread()}}
  if(m.classList.contains('enter')&&!matchMedia('(prefers-reduced-motion:reduce)').matches)m.querySelectorAll('.kpi b.num,.flow b.num').forEach(el=>{const txt=el.textContent,n=parseInt(txt,10);if(!(n>0)||String(n)!==txt.replace('%',''))return;const t0=performance.now(),suf=txt.endsWith('%')?'%':'';const step=t=>{const p=Math.min(1,(t-t0)/700),e=1-Math.pow(1-p,3);el.textContent=Math.round(n*e)+suf;if(p<1&&el.isConnected)requestAnimationFrame(step)};requestAnimationFrame(step)});
  checkAlarm(false);
 }
@@ -1466,7 +1526,7 @@ function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;con
   log(r,`Delivery plan changed: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)} to ${fmt(v.date)}, ${fmtQ(v.qty,r.unit)}`);r.promised=v.date;r.required=v.date;r.qty=v.qty;r.dest=nd;r.requiredTime=v.requiredTime||'';r.priority=v.priority;if(ch){r.planChanged=true;r.confirmed=null}
   toast(ch?'Plan changed. Email the new plan to the supplier.':'Saved.')});
  if(kind==='unplan'&&guard('editPlan'))form('Remove this delivery from the plan?','The quantity goes back to “Needs delivery plan”. The supplier sees the change at once.',[],'Remove from plan',(v,c)=>{if(c)return{};log(r,`Removed from the delivery plan: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);r.promised='';r.required='';r.confirmed=null;r.notified=null;r.planChanged=false;toast('Removed from the plan.')});
- if(kind==='planSplit'&&guard('editPlan'))form('Create delivery plan',`${label(r)} · ${fmtQ(r.qty,r.unit)} to plan. Split it into up to 4 deliveries. Anything you leave out stays waiting for a plan.`,
+ if(kind==='planSplit'&&guard('editPlan'))form('Create delivery plan',`${label(r)} · ${fmtQ(r.qty,r.unit)} to plan`,
   [{id:'dest',label:'Deliver to',type:'select',options:S.sites.map(x=>x.name),value:siteOf(r).name}].concat([1,2,3,4].flatMap(i=>[{id:'d'+i,label:`Delivery ${i} date`+(i>1?' (optional)':''),type:'date',value:''},{id:'q'+i,label:`Delivery ${i} quantity (${r.unit})`,type:'number',value:i===1?r.qty:''}])),'Save plan',(v,c)=>{
   const parts=[1,2,3,4].filter(i=>v['d'+i]||v['q'+i]!=='').map(i=>({i,date:v['d'+i],qty:v['q'+i]}));
   if(c){const e={};if(!v.d1)e.d1='Pick the first delivery date.';for(const p of parts){if(!isDate(p.date))e['d'+p.i]=e['d'+p.i]||'Pick a date for this delivery.';else if(r.docDate&&p.date<r.docDate)e['d'+p.i]='The date cannot be before the PO date ('+fmt(r.docDate)+').';if(!(p.qty>0))e['q'+p.i]='Enter the quantity for this delivery.'}
@@ -1476,6 +1536,7 @@ function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;con
   parts.sort((a,b)=>a.date.localeCompare(b.date));r.qty=parts[0].qty;r.poQty=base;r.promised=parts[0].date;r.required=parts[0].date;r.planned=true;r.planChanged=true;r.confirmed=null;if(parts.length>1||sum<total)r.part=1;
   parts.slice(1).forEach((p,k)=>S.records.push(clone(p.qty,p.date,k+2)));if(sum<total-1e-6)S.records.push(clone(Math.round((total-sum)*1000)/1000,'',parts.length+1));
   log(r,`Delivery plan created: ${parts.map(p=>fmt(p.date)+' '+fmtQ(p.qty,r.unit)).join('; ')}`+(sum<total-1e-6?`; ${fmtQ(total-sum,r.unit)} still to plan`:''));toast('Plan saved. Email it to the supplier for confirmation.')});
+ if(kind==='planSplit'&&$('#f_d1'))planLayout(r);
  if(kind==='confirm'&&ses.role==='supplier'&&r.supplier===ses.supplier){r.confirmed=new Date().toISOString();log(r,`Supplier confirmed delivery: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);save();closeSheet();render();toast('Delivery confirmed.');return}
  if(kind==='emailPlan'&&ses.role==='planning'){emailPlanFor(r.supplier);return}
  if(kind==='prOk'&&guard('createRequest')){r.prApproved=new Date().toISOString();log(r,`PR ${r.pr||''} approved, handed to Procurement`);save();render();toast('Procurement can now convert it to a PO.');return}
@@ -1567,6 +1628,10 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  if(a==='portalCopy'&&ses.admin){portalLink(t.dataset.s).then(l=>navigator.clipboard.writeText(l).then(()=>toast('Portal link copied. Send it only to this supplier.')).catch(()=>sheet(`<h2>Portal link</h2><textarea readonly style="min-height:140px;font-size:12px">${esc(l)}</textarea><div class="tools"><button class="btn" data-act="close">Close</button></div>`)));return}
  if(a==='portalReset'&&ses.admin){const old=S.portal[t.dataset.s];portalOff(old.s);delete pubDone[t.dataset.s];if(t.dataset.off){delete S.portal[t.dataset.s];log(null,'Admin turned off the supplier portal for '+t.dataset.s)}else{S.portal[t.dataset.s]={s:rndHex(20),made:new Date().toISOString()};log(null,'Admin reset the supplier portal link for '+t.dataset.s)}save().then(()=>{portalPublish();render()});toast(t.dataset.off?'Portal turned off. The old link no longer works.':'New link made. The old link no longer works.');return}
  if(a==='accessSeen'&&ses.admin){(S.access||[]).forEach(x=>x.seen=true);save();render();return}
+ if(a==='planAdd'){const row=document.querySelector('.planrow[hidden]');if(!row)return;row.hidden=false;const el=$('#planSum'),shown=[...document.querySelectorAll('.planrow:not([hidden])')],sum=shown.reduce((x,w)=>x+(+$('#f_q'+w.dataset.i).value||0),0),left=Math.round((+el.dataset.total-sum)*1000)/1000;if(left>0)$('#f_q'+row.dataset.i).value=left;$('#f_d'+row.dataset.i).focus();planSum();return}
+ if(a==='planDel'){const row=t.closest('.planrow');$('#f_d'+row.dataset.i).value='';$('#f_q'+row.dataset.i).value='';row.querySelectorAll('.err').forEach(e=>e.textContent='');row.hidden=true;planSum();return}
+ if(a==='chatSup'){ui.chatSup=t.dataset.s;ui.chatDraft='';render();return}
+ if(a==='chatSend'){chatSend();const i=$('#chatInp');if(i)i.focus();return}
  if(a==='myPass'&&ses.user){myPassword();return}
  if(a==='userAdd'&&ses.admin){userForm();return}
  if(a==='userEdit'&&ses.admin){userForm(S.users.find(u=>u.id===t.dataset.id));return}
@@ -1611,7 +1676,9 @@ document.addEventListener('input',e=>{if(e.target.id==='f_address')geoHint()});
 document.addEventListener('focusin',e=>{if(e.target.id==='q')gres(true)});
 document.addEventListener('click',e=>{if(!e.target.closest('.gsearch')){const el=$('#gres');if(el)el.hidden=true}});
 document.addEventListener('change',e=>{if(e.target.id==='langSel'){setPref('lang',e.target.value);S?renderRoles():renderLock();return}if(e.target.id==='admFile'&&e.target.files[0]&&ses.admin){e.target.files[0].text().then(tx=>{try{const v=JSON.parse(tx);if(!v.salt||!v.iv||!v.ct)throw 0;store.set(tx);lock();toast('Backup restored. Unlock it with the passphrase it was saved with.')}catch(x){toast('This file is not a SupplyGate backup.')}});return}if(e.target.id==='impFile'&&e.target.files[0]){readImport(e.target.files[0]);return}if(e.target.dataset&&e.target.dataset.map){const[si,k]=e.target.dataset.map.split('|');const m=imp.sheets[+si].map;if(e.target.value==='')delete m[k];else m[k]=+e.target.value;render();return}if(e.target.id==='fStage'){ui.fStage=e.target.value;$('#rows').innerHTML=rowsHtml()}if(e.target.id==='fCat'){ui.fCat=e.target.value;$('#rows').innerHTML=rowsHtml()}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').innerHTML)closeSheet();if(e.target.id==='q'&&e.key==='Enter'){remember();if(!LIVE.includes(ui.view)){ui.view='register';render()}else gres(false)}});
+document.addEventListener('input',e=>{if(e.target.id==='chatInp')ui.chatDraft=e.target.value;if(e.target.closest&&e.target.closest('#frm')){const er=$('#'+e.target.id+'_e');if(er)er.textContent='';planSum()}});
+document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#frm')){const er=$('#'+e.target.id+'_e');if(er)er.textContent='';planSum()}});
+document.addEventListener('keydown',e=>{if(e.target.id==='chatInp'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();chatSend();const i=$('#chatInp');if(i)i.focus();return}if(e.key==='Escape'&&$('#modal').innerHTML)closeSheet();if(e.target.id==='q'&&e.key==='Enter'){remember();if(!LIVE.includes(ui.view)){ui.view='register';render()}else gres(false)}});
 applyPrefs();
 (()=>{let cfg=null;const m=/[#&]p=([A-Za-z0-9+/=]+)/.exec(location.hash);
  try{if(m){cfg=JSON.parse(atob(m[1]));history.replaceState(null,'',location.pathname+location.search)}else if(!store.get())cfg=JSON.parse(localStorage.getItem('supplygate.portal')||'null')}catch(e){cfg=null}
