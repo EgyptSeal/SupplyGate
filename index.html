@@ -377,14 +377,14 @@ const sha=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new T
 
 /* ---------- roles & permissions ---------- */
 const ROLES={
- procurement:{label:'Procurement',icon:'handshake',desc:'Creates POs, owns suppliers, rates delivery accuracy, answers escalations.'},
- planning:{label:'Planning',icon:'plans',desc:'Builds the delivery plan for each PO and follows it with the supplier.'},
+ procurement:{label:'Procurement',icon:'handshake',desc:'Agrees deals and prices, owns suppliers, rates delivery accuracy, answers escalations.'},
+ planning:{label:'Planning',icon:'plans',desc:'Enters the PO number, builds the delivery plan and follows it with the supplier.'},
  quality:{label:'Quality',icon:'flask',desc:'Approves or rejects each delivery at the gate.'},
  warehouse:{label:'Warehouse',icon:'box',desc:'Registers arrivals, receives stock, rejects on warehouse grounds.'},
  supplier:{label:'Supplier',icon:'truck',desc:'Sees the delivery plan, confirms it and submits shipments.'}
 };
 const PERM={ // each department changes only its own data
- importOrders:['procurement'],createPO:['procurement'],editPO:['procurement'],cancel:[],assignPO:['procurement'],manage:['procurement'],
+ importOrders:['planning'],createPO:['planning'],editPO:['planning'],cancel:[],assignPO:['planning'],manage:['procurement'],
  createRequest:['planning'],editPlan:['planning'],shipment:['supplier'],gate:['warehouse'],receive:['warehouse'],quality:['quality'],
  viewPlans:['planning','procurement','supplier'],viewGate:['warehouse','quality'],viewSuppliers:['procurement','planning'],viewAudit:['procurement','planning']
 };
@@ -400,48 +400,91 @@ const b64=u=>{let s='';u.forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function deriveKey(pass,salt){
  const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveKey']);
- return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
 }
 async function encryptState(){
  const iv=crypto.getRandomValues(new Uint8Array(12));
  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},ses.key,new TextEncoder().encode(JSON.stringify(S)));
- return JSON.stringify({v:1,salt:b64(ses.salt),iv:b64(iv),ct:b64(new Uint8Array(ct))});
+ return JSON.stringify({v:1,salt:b64(ses.salt),iv:b64(iv),ct:b64(new Uint8Array(ct)),users:ses.slots||{}});
 }
 let saving=Promise.resolve();
 function save(){saving=saving.then(async()=>{if(ses.key){store.set(await encryptState());queuePush()}}).catch(()=>toast('Could not save. Check browser storage.'));return saving}
 
 /* ---------- team sync through Supabase (optional) ----------
    The encrypted vault is stored as one row. Supabase only ever sees ciphertext. */
-let SYNC=null,syncV=0,syncState='off',pushT=null,dirty=false;
+let SYNC=null,syncV=0,syncState='off',pushT=null,dirty=false,lastSyncAt=null,ws=null,wsOk=false,wsRef=0,wsHb=null,wsTopic='',wsWait=2000,ticking=false,tickN=0;
 try{SYNC=JSON.parse(localStorage.getItem('supplygate.sync')||'null');syncV=+(localStorage.getItem('supplygate.syncv')||0);dirty=localStorage.getItem('supplygate.dirty')==='1'}catch(e){}
 const syncOn=()=>!!(SYNC&&SYNC.u&&SYNC.k&&SYNC.w);
 const setV=v=>{syncV=v;try{localStorage.setItem('supplygate.syncv',v)}catch(e){}};
 const setDirty=d=>{dirty=d;try{localStorage.setItem('supplygate.dirty',d?'1':'0')}catch(e){}};
-const SYNCTXT={off:'Team sync off',ok:'Team sync on',busy:'Syncing',offline:'Offline, saved on this device'};
-const setSync=st=>{syncState=st;const el=$('#syncchip');if(el){el.textContent=SYNCTXT[st];el.className='chip '+(st==='ok'?'c-ok':st==='off'?'c-neutral':'c-warn')}};
+const SYNCTXT={off:'Team sync off',get ok(){return wsOk?'Live':'Team sync on'},busy:'Syncing',offline:'Offline, saved on this device'};
+const setSync=st=>{syncState=st;if(st==='ok')lastSyncAt=new Date();const el=$('#syncchip');if(el){el.textContent=SYNCTXT[st];el.className='chip '+(st==='ok'?'c-ok':st==='off'?'c-neutral':'c-warn')}};
 async function rpc(fn,body,cfg){cfg=cfg||SYNC;const h={'Content-Type':'application/json',apikey:cfg.k};if(cfg.k.startsWith('eyJ'))h.Authorization='Bearer '+cfg.k;
  const r=await fetch(cfg.u.replace(/\/+$/,'')+'/rest/v1/rpc/'+fn,{method:'POST',headers:h,body:JSON.stringify(body)});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
 const teamCode=()=>'SG1.'+btoa(unescape(encodeURIComponent(JSON.stringify(SYNC))));
 function readTeamCode(t){try{const o=JSON.parse(decodeURIComponent(escape(atob(String(t).trim().replace(/^SG1\./,'')))));return o.u&&o.k&&o.w?{u:o.u,k:o.k,w:o.w}:null}catch(e){return null}}
-function queuePush(){if(!syncOn())return;setDirty(true);clearTimeout(pushT);pushT=setTimeout(syncPush,500)}
-async function syncPush(){if(!syncOn()||!ses.key)return;try{setSync('busy');const v=await rpc('sg_push',{p_k:SYNC.w,p_data:store.get(),p_version:syncV});if(v>0){setV(v);setDirty(false);setSync('ok')}else await adopt(true)}catch(e){setSync('offline')}}
+function queuePush(){if(!syncOn())return;setDirty(true);clearTimeout(pushT);pushT=setTimeout(syncPush,150)}
+async function syncPush(){if(!syncOn()||!ses.key)return;try{setSync('busy');const v=await rpc('sg_push',{p_k:SYNC.w,p_data:store.get(),p_version:syncV});if(v>0){setV(v);setDirty(false);setSync('ok');liveTell()}else await adopt(true)}catch(e){setSync('offline')}}
 async function adopt(conflict){const a=await rpc('sg_pull',{p_k:SYNC.w}),row=a&&a[0];if(!row)return;
- try{const v=JSON.parse(row.data),pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},ses.key,unb64(v.ct));S=JSON.parse(new TextDecoder().decode(pt));ses.salt=unb64(v.salt);migrate();store.set(row.data);setV(row.version);setDirty(false);
+ try{const v=JSON.parse(row.data),pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},ses.key,unb64(v.ct));S=JSON.parse(new TextDecoder().decode(pt));ses.salt=unb64(v.salt);ses.slots=v.users||{};migrate();store.set(row.data);if(ses.user){const u=me();if(!u){lock();toast('Your sign-in was removed by the admin.');return}if(u.role!==ses.role||(u.supplier||null)!==ses.supplier){ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk'}}setV(row.version);setDirty(false);
   if(conflict)closeSheet();if(ses.role)render();setSync('ok');toast(conflict?'A colleague saved at the same moment. Their version is loaded, so repeat your last change.':'Updated with the team’s latest changes.')}
  catch(e){lock();toast('The team workspace now uses a different passphrase. Unlock it with the new one.')}}
-async function syncTick(){if(!syncOn()||!ses.key||!ses.role||document.hidden)return;try{const v=await rpc('sg_version',{p_k:SYNC.w});
-  if(v>syncV){if($('#modal').innerHTML)return;await adopt(dirty)}else if(dirty)await syncPush();else if(syncState!=='ok')setSync('ok')}catch(e){setSync('offline')}}
-setInterval(syncTick,15000);
-async function bootSync(){if(!syncOn())return;try{const a=await rpc('sg_pull',{p_k:SYNC.w}),row=a&&a[0];if(row&&(row.version!==syncV||!store.get())&&!ses.key){store.set(row.data);setV(row.version);setDirty(false);const pw=$('#pw');if(!pw||!pw.value)renderLock()}}catch(e){}}
+async function syncTick(){if(!syncOn()||!ses.key||!ses.role||document.hidden||ticking)return;ticking=true;try{const v=await rpc('sg_version',{p_k:SYNC.w});
+  if(v>syncV){if($('#modal').innerHTML){setTimeout(syncTick,1500);return}await adopt(dirty)}else if(dirty)await syncPush();else setSync('ok')}catch(e){setSync('offline')}finally{ticking=false}}
+/* Live channel: a Supabase Realtime broadcast tells the other devices the moment something is saved.
+   It carries no data, only "something changed". If it cannot connect, the app checks every 3 seconds instead. */
+async function liveStart(){if(!syncOn()||ws||!/^https?:/.test(SYNC.u))return;wsTopic='realtime:sg-'+(await sha('sg-live:'+SYNC.w)).slice(0,32);
+ let sock;try{sock=new WebSocket(SYNC.u.replace(/^http/,'ws').replace(/\/+$/,'')+'/realtime/v1/websocket?apikey='+encodeURIComponent(SYNC.k)+'&vsn=1.0.0')}catch(e){return}ws=sock;
+ sock.onopen=()=>{sock.send(JSON.stringify({topic:wsTopic,event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},presence:{key:''},postgres_changes:[],private:false}},ref:String(++wsRef)}));
+  wsHb=setInterval(()=>{if(sock.readyState===1)sock.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:String(++wsRef)}))},25000)};
+ sock.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(x){return}if(m.topic!==wsTopic)return;
+  if(m.event==='phx_reply'&&m.payload&&m.payload.status==='ok'&&!wsOk){wsOk=true;wsWait=2000;setSync(syncState==='off'?'ok':syncState);syncTick()}
+  if(m.event==='broadcast')syncTick();
+  if(m.event==='phx_error'||m.event==='phx_close'||(m.event==='phx_reply'&&m.payload&&m.payload.status==='error'))sock.close()};
+ sock.onerror=()=>{};
+ sock.onclose=()=>{clearInterval(wsHb);if(ws===sock)ws=null;const was=wsOk;wsOk=false;if(was)setSync(syncState);if(syncOn()){setTimeout(liveStart,wsWait);wsWait=Math.min(wsWait*2,60000)}}}
+function liveTell(){if(ws&&wsOk&&ws.readyState===1)ws.send(JSON.stringify({topic:wsTopic,event:'broadcast',payload:{type:'broadcast',event:'saved',payload:{v:syncV}},ref:String(++wsRef)}))}
+function liveStop(){const s0=ws;ws=null;wsOk=false;clearInterval(wsHb);if(s0){s0.onclose=null;s0.close()}}
+setInterval(()=>{tickN++;if(!wsOk||tickN%7===0)syncTick()},3000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(syncOn()&&!ws)liveStart();syncTick()}});
+window.addEventListener('online',()=>{if(syncOn()&&!ws){wsWait=2000;liveStart()}syncTick()});
+async function bootSync(){if(!syncOn())return;liveStart();try{const a=await rpc('sg_pull',{p_k:SYNC.w}),row=a&&a[0];if(row&&(row.version!==syncV||!store.get())&&!ses.key){store.set(row.data);setV(row.version);setDirty(false);const pw=$('#pw');if(!pw||!pw.value)renderLock()}}catch(e){}}
 async function syncEnable(u,k){const cfg={u:u.trim(),k:k.trim(),w:[...crypto.getRandomValues(new Uint8Array(20))].map(b=>b.toString(16).padStart(2,'0')).join('')};
  if(!/^https:\/\/.+/.test(cfg.u)&&!/^http:\/\/(localhost|127\.0\.0\.1)/.test(cfg.u)){toast('The project URL must start with https://');return}
  try{await rpc('sg_version',{p_k:cfg.w},cfg)}catch(e){toast('Could not reach Supabase. Check the URL and key, and that you ran the setup SQL. Team sync cannot work inside the Claude preview.');return}
- SYNC=cfg;try{localStorage.setItem('supplygate.sync',JSON.stringify(cfg))}catch(e){}setV(0);await save();clearTimeout(pushT);await syncPush();log(null,'Team sync turned on');render();toast(syncState==='ok'?'Team sync is on. Share the team code with your colleagues.':'Saved here, but the first upload failed. It will retry.')}
-function syncDisable(){SYNC=null;try{localStorage.removeItem('supplygate.sync');localStorage.removeItem('supplygate.syncv');localStorage.removeItem('supplygate.dirty')}catch(e){}syncV=0;dirty=false;syncState='off'}
+ SYNC=cfg;try{localStorage.setItem('supplygate.sync',JSON.stringify(cfg))}catch(e){}setV(0);liveStart();await save();clearTimeout(pushT);await syncPush();log(null,'Team sync turned on');render();toast(syncState==='ok'?'Team sync is on. Share the team code with your colleagues.':'Saved here, but the first upload failed. It will retry.')}
+function syncDisable(){liveStop();SYNC=null;try{localStorage.removeItem('supplygate.sync');localStorage.removeItem('supplygate.syncv');localStorage.removeItem('supplygate.dirty')}catch(e){}syncV=0;dirty=false;syncState='off'}
 
 /* ---------- state ---------- */
 let S=null; // {records,suppliers,audit,seq,sample}
 let ses={key:null,salt:null,role:null,supplier:null};
+/* ---------- personal sign-ins ----------
+   The workspace key is wrapped once per person with a key made from that person's password.
+   A person signs in with user name + password and never needs the workspace passphrase. */
+const uid=n=>String(n||'').trim().toLowerCase();
+async function wrapFor(pass){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),k=await deriveKey(pass,salt),raw=await crypto.subtle.exportKey('raw',ses.key);
+ return{s:b64(salt),iv:b64(iv),wk:b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,raw)))}}
+async function unwrapWith(slot,pass){const k=await deriveKey(pass,unb64(slot.s)),raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(slot.iv)},k,unb64(slot.wk));
+ return crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt'])}
+const me=()=>ses.user&&S&&(S.users||[]).find(u=>u.id===ses.user);
+const pwProblem=p=>p.length<8?'Use at least 8 characters.':'';
+function userForm(u){const roles=Object.entries(ROLES).map(([k,r])=>r.label),sup=S.suppliers.length?S.suppliers:['(no suppliers yet)'];
+ form(u?'Edit '+u.name:'Add a person',u?'Change the department. Leave the password empty to keep the current one.':'They sign in with this user name and password. Give them the password yourself; they can change it after signing in.',
+ [u?{id:'name',label:'User name',type:'static',value:u.name}:{id:'name',label:'User name',value:'',hint:'for example ahmed.s'},
+  {id:'role',label:'Department',type:'select',options:roles,value:u?ROLES[u.role].label:roles[1]},
+  {id:'sup',label:'Supplier company (only for the Supplier role)',type:'select',options:sup,value:u&&u.supplier||sup[0]},
+  {id:'p1',label:u?'New password (optional)':'Starting password',type:'password',value:''}],u?'Save':'Add person',(v,c)=>{
+  const id=u?u.id:uid(v.name),role=Object.keys(ROLES).find(k=>ROLES[k].label===v.role);
+  if(c){const e={};if(!u){if(!/^[a-z0-9._-]{3,30}$/.test(id))e.name='Use 3 to 30 letters, numbers, dots or dashes. No spaces.';else if(id==='admin')e.name='This name is reserved.';else if((S.users||[]).some(x=>x.id===id))e.name='This user name is already taken.'}
+   if(role==='supplier'&&!S.suppliers.length)e.sup='Add a supplier first.';if(!u||v.p1){const pe=pwProblem(v.p1);if(pe)e.p1=pe}return e}
+  (async()=>{S.users=S.users||[];ses.slots=ses.slots||{};if(v.p1)ses.slots[id]=await wrapFor(v.p1);
+   if(u){u.role=role;u.supplier=role==='supplier'?v.sup:null;if(v.p1)u.reset=false;log(null,`Admin updated the sign-in for ${u.name} (${ROLES[role].label})`+(v.p1?', new password set':''))}
+   else{S.users.push({id,name:v.name.trim(),role,supplier:role==='supplier'?v.sup:null,created:new Date().toISOString()});log(null,`Admin added a sign-in: ${v.name.trim()} (${ROLES[role].label})`)}
+   await save();render();toast(u?'Saved.':'Person added. Give them their user name and password.')})()})}
+function myPassword(){form('Change my password','Type your current password, then the new one.',[{id:'p0',label:'Current password',type:'password',value:''},{id:'p1',label:'New password',type:'password',value:''},{id:'p2',label:'Repeat it',type:'password',value:''}],'Save password',(v,c)=>{
+  if(c){const e={};const pe=pwProblem(v.p1);if(pe)e.p1=pe;else if(v.p1!==v.p2)e.p2='The two passwords do not match.';return e}
+  (async()=>{try{await unwrapWith(ses.slots[ses.user],v.p0)}catch(x){toast('The current password is wrong. Nothing was changed.');return}
+   ses.slots[ses.user]=await wrapFor(v.p1);log(null,'Changed their own password');await save();toast('Your password is changed.')})()})}
 let ui={view:'desk',q:'',fStage:'',fCat:''};
 const CATS=['Fruit preparation','Flavors','Colors','Cultures','Stabilizers','Other'];
 const UNITS=['kg','L','units'];
@@ -599,29 +642,31 @@ function insights(){
 }
 function nextStep(r){
  switch(stage(r)){
-  case'requested':return['Procurement','create the PO for this request.'];
+  case'requested':return['Planning','enter the PO number once Procurement has agreed the deal.'];
   case'toplan':return['Planning','create the delivery plan: dates and quantities.'];
   case'ordered':return r.planChanged||!r.notified?['Planning','email the plan to the supplier.']:!r.confirmed?['Supplier','confirm the delivery date and quantity.']:['Supplier','submit the shipment when it is dispatched.'];
   case'submitted':case'transit':return['Warehouse','register the truck when it arrives at the gate.'];
   case'qc':return['Quality',r.quality?'close the on-hold decision.':'check the delivery and record the decision.'];
   case'accepted':return['Warehouse','post the received quantity and GRN.'];
-  case'rejected':return['Procurement',r.replaced?'follow the replacement order.':'agree the claim with the supplier and raise a replacement PO.'];
+  case'rejected':return[r.replaced?'Planning':'Procurement and Planning',r.replaced?'follow the replacement order.':'agree the claim with the supplier, then Planning enters the replacement PO.'];
   case'received':return['Nobody','this delivery is complete.'];
   default:return['Nobody','this entry is cancelled.'];
  }
 }
-function log(r,text){const e={t:new Date().toISOString(),role:ses.role,who:(ses.admin?'Admin as ':'')+ROLES[ses.role].label+(ses.role==='supplier'?' ('+ses.supplier+')':''),text,ref:r?(r.po||r.id):'',sup:r?r.supplier:''};
+function log(r,text){const e={t:new Date().toISOString(),role:ses.role,who:(ses.user&&me()?me().name+', ':'')+(ses.admin?'Admin as ':'')+ROLES[ses.role].label+(ses.role==='supplier'?' ('+ses.supplier+')':''),text,ref:r?(r.po||r.id):'',sup:r?r.supplier:''};
  if(r)r.history.push(e);S.audit.push(e);if(S.audit.length>2000)S.audit.shift()}
 
 /* ---------- lock & sign-in ---------- */
+const lastUser=()=>{try{return localStorage.getItem('supplygate.lastuser')||''}catch(e){return''}};
 function renderLock(msg){
  const has=!!store.get();
  if(!window.crypto||!crypto.subtle){$('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<b>SupplyGate</b></div><p>This browser cannot encrypt data here, so SupplyGate will not open. Use an up-to-date browser over a secure (https) link.</p></div></div>`;return}
  $('#root').innerHTML=`<div class="lock"><form class="lockbox" id="lockform" autocomplete="off">
  <div class="brand">${LOGO(44)}<div><b>SupplyGate</b><div class="muted" style="font-size:13px">Delivery register and supplier gate</div></div></div>
  <h1 style="font-size:20px">${has?'Unlock the workspace':'Create your secure workspace'}</h1>
- <p class="muted" style="margin:0;font-size:14px">${has?'Enter the workspace passphrase. Data stays encrypted until you do.':'Choose a passphrase. Everything you enter is encrypted with it (AES-256) before it is saved. It cannot be recovered if you forget it.'}</p>
- <div class="fld"><label for="pw">Passphrase</label><input id="pw" type="password" required minlength="${has?1:10}" autocomplete="${has?'current-password':'new-password'}"></div>
+ <p class="muted" style="margin:0;font-size:14px">${has?'Sign in with your user name and password. The workspace owner leaves the user name empty and types the workspace passphrase.':'Choose a passphrase. Everything you enter is encrypted with it (AES-256) before it is saved. It cannot be recovered if you forget it.'}</p>
+ ${has?`<div class="fld"><label for="un">User name</label><input id="un" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty if you are the workspace owner" value="${esc(lastUser())}"></div>`:''}
+ <div class="fld"><label for="pw">${has?'Password':'Passphrase'}</label><input id="pw" type="password" required minlength="${has?1:10}" autocomplete="${has?'current-password':'new-password'}"></div>
  ${has?'':`<div class="fld"><label for="pw2">Repeat passphrase</label><input id="pw2" type="password" required autocomplete="new-password"></div>
  <label class="check" for="smp"><input id="smp" type="checkbox" checked> Start with sample deliveries so I can explore</label>`}
  <div class="err" id="lockerr" style="color:var(--crit);font-size:13px;font-weight:500">${esc(msg||'')}</div>
@@ -630,12 +675,16 @@ function renderLock(msg){
  ${syncOn()?'<span class="chip c-ok" style="align-self:flex-start">Team workspace connected</span>':`<button class="btn sm" type="button" data-act="join" style="align-self:flex-start">${ic('swap',16)}Join a team workspace</button>`}
  <label class="btn sm" for="langSel" style="gap:8px;align-self:flex-start">${ic('lang',16)}<select id="langSel" aria-label="Language" style="border:none;background:transparent;font-weight:600">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${PREF.lang===k?'selected':''}>${v}</option>`).join('')}</select></label>
  </form></div>`;
- $('#pw').focus();
+ (has&&!lastUser()?$('#un'):$('#pw')).focus();
  $('#lockform').onsubmit=async e=>{e.preventDefault();const pw=$('#pw').value,err=$('#lockerr');
   try{
-   if(has){const v=JSON.parse(store.get());const salt=unb64(v.salt);const key=await deriveKey(pw,salt);
-    let pt;try{pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){err.textContent='Wrong passphrase. Try again.';return}
-    S=JSON.parse(new TextDecoder().decode(pt));migrate();ses.key=key;ses.salt=salt;
+   if(has){const v=JSON.parse(store.get());const salt=unb64(v.salt),un=uid($('#un').value);let key,pt;err.textContent='';
+    if(un){const slot=(v.users||{})[un];try{if(!slot)await deriveKey(pw,salt);key=await unwrapWith(slot,pw);pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){err.textContent='Wrong user name or password.';return}}
+    else{key=await deriveKey(pw,salt);try{pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){err.textContent='Wrong passphrase. If you have a user name, type it above.';return}}
+    S=JSON.parse(new TextDecoder().decode(pt));migrate();ses.key=key;ses.salt=salt;ses.slots=v.users||{};
+    if(un){const u=(S.users||[]).find(x=>x.id===un);if(!u){lock();toast('This sign-in was removed. Ask your admin.');return}
+     try{localStorage.setItem('supplygate.lastuser',u.name)}catch(e){}
+     ses.user=un;ses.admin=false;ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk';render();if(syncOn())setTimeout(()=>{dirty?syncPush():syncTick()},300);return}
    }else{
     if(pw.length<10){err.textContent='Use at least 10 characters.';return}
     if(pw!==$('#pw2').value){err.textContent='The two passphrases do not match.';return}
@@ -655,7 +704,7 @@ function renderRoles(){
  <button class="rolebtn" data-act="adminLogin"><span class="kico">${ic('admin')}</span><span><b>Admin</b><span>Signs in with a password. Runs every department and the admin tools.</span></span></button>
  <div class="tools"><button class="btn sm" data-act="lock">Lock</button><label class="btn sm" for="langSel" style="gap:8px">${ic('lang',16)}<select id="langSel" aria-label="Language" style="border:none;background:transparent;font-weight:600">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${PREF.lang===k?'selected':''}>${v}</option>`).join('')}</select></label></div></div></div>`;
 }
-function lock(){ses={key:null,salt:null,role:null,supplier:null,admin:false};S=null;$('#modal').innerHTML='';renderLock()}
+function lock(){ses={key:null,salt:null,role:null,supplier:null,admin:false,user:null,slots:null};S=null;$('#modal').innerHTML='';renderLock()}
 let idle;function touch(){clearTimeout(idle);if(ses.key)idle=setTimeout(()=>{lock();toast('Locked after '+LOCKMIN+' minutes without activity.')},LOCKMIN*60*1000)}
 ['click','keydown','pointermove'].forEach(e=>document.addEventListener(e,touch,{passive:true}));
 
@@ -698,7 +747,7 @@ function render(){
  const al=insights();
  $('#root').innerHTML=`<div class="app"><aside class="side"><div class="brand">${LOGO(34)}<b>SupplyGate</b></div>
  <nav class="nav" aria-label="Main">${navItems().map(([k,t])=>`<button data-act="nav" data-view="${k}" ${ui.view===k?'aria-current="page"':''}>${ic(k)}<span>${t}</span>${k==='desk'&&al.length?`<span class="badge">${al.length}</span>`:''}</button>`).join('')}</nav>
- <div class="who">${syncOn()?`<span id="syncchip" class="chip ${syncState==='ok'?'c-ok':'c-warn'}">${SYNCTXT[syncState==='off'?'busy':syncState]}</span>`:''}<div>${ses.admin?'<span class="chip c-info">Admin</span><br>':''}<b>${ROLES[ses.role].label}</b>${ses.role==='supplier'?'<br>'+esc(ses.supplier):''}</div><div style="display:flex;gap:8px"><button class="btn sm" data-act="switch" aria-label="Switch department">${ic('swap',16)}<span>Switch</span></button><button class="btn sm" data-act="lock" aria-label="Lock">${ic('lock',16)}</button></div></div></aside>
+ <div class="who">${syncOn()?`<span id="syncchip" class="chip ${syncState==='ok'?'c-ok':'c-warn'}">${SYNCTXT[syncState==='off'?'busy':syncState]}</span>`:''}<div>${ses.admin?'<span class="chip c-info">Admin</span><br>':''}${ses.user?'<b>'+esc(me().name)+'</b><br>':''}<${ses.user?'span':'b'}>${ROLES[ses.role].label}</${ses.user?'span':'b'}>${ses.role==='supplier'?'<br>'+esc(ses.supplier):''}</div><div style="display:flex;gap:8px">${ses.user?`<button class="btn sm" data-act="myPass" aria-label="Change my password">${ic('admin',16)}<span>Password</span></button>`:`<button class="btn sm" data-act="switch" aria-label="Switch department">${ic('swap',16)}<span>Switch</span></button>`}<button class="btn sm" data-act="lock" aria-label="Lock">${ic('lock',16)}</button></div></div></aside>
  <main class="main${ui.view!==lastView?' enter':''}" id="main"></main></div>`;lastView=ui.view;
  const m=$('#main');
  m.innerHTML='<div id="alarm">'+alarmHtml()+'</div>'+(storageOk?'':'<div class="banner">This browser is blocking storage, so changes last only until you close the page.</div>')+(S.sample?`<div class="banner">Sample data is loaded so you can explore. ${can('manage')?'<button class="rowbtn" data-act="clearSample">Remove sample data</button>':''}</div>`:'')+searchBar()+'<div id="vbody">'+viewHtml(al)+'</div>';
@@ -743,7 +792,10 @@ function vAdmin(){if(!ses.admin)return'';const u=S.rules||{},opt=(k,vals,cur,uni
  <div class="alert info"><span class="bar"></span><div><b>${S.records.length} deliveries, ${S.suppliers.length} suppliers, ${S.sites.length} sites</b><p>${S.records.filter(archived).length} archived · ${S.audit.length} log entries · ${kb} KB encrypted on this device.</p></div></div></section></div>
  <section class="card panel"><h2>Data</h2>${tool('backup','import','Download encrypted backup','The whole workspace, still locked with the passphrase.')}
  <div class="alert"><span class="kico" style="margin:0;flex-shrink:0">${ic('archive')}</span><div><b>Restore from a backup file</b><p>Replaces everything on this device with the backup, then locks.</p></div><label class="btn sm" for="admFile" style="position:relative">Choose file<input id="admFile" type="file" accept=".sgvault,.json,.txt" style="position:absolute;opacity:0;width:1px;height:1px"></label></div>
- ${tool('sample','box','Load sample data','Replaces all deliveries, suppliers and sites with the demo set.','danger')}${tool('emptyArchive','archive','Empty the archive',`Deletes the ${S.records.filter(archived).length} archived deliveries for good.`,'danger')}${tool('wipe','alert','Delete all deliveries','Keeps suppliers, sites and settings.','danger')}</section>
+ ${tool('fresh','flag','Delete sample data and start fresh','Removes every delivery, supplier, added site and log entry. Keeps people, sign-ins, settings and team sync.','danger')}${tool('sample','box','Load sample data','Replaces all deliveries, suppliers and sites with the demo set.','danger')}${tool('emptyArchive','archive','Empty the archive',`Deletes the ${S.records.filter(archived).length} archived deliveries for good.`,'danger')}${tool('wipe','alert','Delete all deliveries','Keeps suppliers, sites and settings.','danger')}</section>
+ <section class="card panel"><div class="suphead"><h2>People and sign-ins</h2><button class="btn pri sm" data-act="userAdd">Add person</button></div>
+ <p class="muted" style="margin:0">Each person signs in with their own user name and password and only sees their department. They do not need the workspace passphrase.</p>
+ ${(S.users||[]).length?`<div class="tablewrap"><table><thead><tr><th>User name</th><th>Department</th><th>Password</th><th></th></tr></thead><tbody>${S.users.map(u=>`<tr><td><b>${esc(u.name)}</b></td><td>${ROLES[u.role].label}${u.supplier?' · '+esc(u.supplier):''}</td><td>${(ses.slots||{})[u.id]?'<span class="chip c-ok">Set</span>':'<span class="chip c-warn">Needs a new password</span>'}</td><td style="text-align:end;white-space:nowrap"><button class="btn sm" data-act="userEdit" data-id="${esc(u.id)}">Edit</button> <button class="btn sm danger" data-act="userDel" data-id="${esc(u.id)}">Remove</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="muted" style="margin:0">No one added yet.</p>'}</section>
  <section class="card panel"><div class="suphead"><h2>Team sync</h2><span class="chip ${syncOn()?(syncState==='ok'?'c-ok':'c-warn'):'c-neutral'}">${syncOn()?SYNCTXT[syncState==='off'?'busy':syncState]:'Off'}</span></div>
  ${syncOn()?`<p class="muted" style="margin:0">Every device that joins with this code and the team passphrase shares the same data. Supabase stores it encrypted and cannot read it.</p><div class="fld"><label for="teamCode">Team code to send to colleagues</label><textarea id="teamCode" readonly style="min-height:96px;font-family:monospace;font-size:12px">${esc(teamCode())}</textarea></div><div class="tools"><button class="btn pri" data-act="copyCode">Copy team code</button><button class="btn" data-act="syncNow">Sync now</button><button class="btn danger" data-act="syncOff">Turn off on this device</button></div>`
  :`<p class="muted" style="margin:0">Share this workspace live between devices through a free Supabase project. Follow the setup guide first, then paste the two values here.</p><div class="grid2"><div class="fld"><label for="syU">Supabase project URL</label><input id="syU" placeholder="https://xxxx.supabase.co" autocomplete="off"></div><div class="fld"><label for="syK">Publishable key</label><input id="syK" placeholder="sb_publishable_…" autocomplete="off"></div></div><div class="tools"><button class="btn pri" data-act="syncOnBtn">Turn on team sync</button></div>`}</section>
@@ -752,13 +804,18 @@ function vAdmin(){if(!ses.admin)return'';const u=S.rules||{},opt=(k,vals,cur,uni
 function adminTool(k){if(!ses.admin)return;
  if(k==='backup'){doExportAdmin();return}
  const conf=(title,intro,word,run)=>form(title,intro,[{id:'c',label:'Type '+word+' to confirm',value:''}],title,(v,c)=>{if(c)return v.c===word?{}:{c:'Type '+word+' in capitals.'};run()});
- if(k==='sample')conf('Load sample data','Everything in this workspace is replaced by the demo deliveries.','REPLACE',()=>{const pr=S.prefs,ru=S.rules,ah=S.adminHash;S=seed(true);S.prefs=pr;S.rules=ru;S.adminHash=ah;migrate();log(null,'Admin loaded the sample data');toast('Sample data loaded.')});
+ if(k==='sample')conf('Load sample data','Everything in this workspace is replaced by the demo deliveries.','REPLACE',()=>{const ru=S.rules,ah=S.adminHash,us=S.users;S=seed(true);S.rules=ru;S.adminHash=ah;S.users=us;migrate();log(null,'Admin loaded the sample data');toast('Sample data loaded.')});
+ if(k==='fresh'){form('Delete sample data and start fresh',`This deletes ${plural(S.records.length,'delivery')}, ${plural(S.suppliers.length,'supplier')} and the activity log for good, on every synced device. People and their sign-ins, settings and team sync stay.`,[{id:'ap',label:'Admin password',type:'password',value:''},{id:'c',label:'Type DELETE to confirm',value:''}],'Delete and start fresh',(v,c)=>{
+   if(c){const e={};if(!v.ap)e.ap='Type the admin password.';if(v.c!=='DELETE')e.c='Type DELETE in capitals.';return e}
+   sha('supplygate-admin:'+v.ap).then(async h=>{if(h!==(S.adminHash||ADMIN_HASH)){toast('Wrong admin password. Nothing was deleted.');return}
+    const n=S.records.length,ru=S.rules,ah=S.adminHash,us=(S.users||[]).filter(u=>u.role!=='supplier'),gone=(S.users||[]).filter(u=>u.role==='supplier');S=seed(false);S.rules=ru;S.adminHash=ah;S.users=us;gone.forEach(u=>delete ses.slots[u.id]);migrate();
+    log(null,`Admin deleted all data and started fresh (${plural(n,'delivery')} removed)`);await save();ui.q='';render();toast('Clean workspace. Import your SAP orders or enter the first PO.')})});return}
  if(k==='emptyArchive')conf('Empty the archive','Archived deliveries are deleted for good. Supplier grades will lose that history.','DELETE',()=>{const n=S.records.filter(archived).length;S.records=S.records.filter(r=>!archived(r));log(null,`Admin emptied the archive: ${plural(n,'delivery')} deleted`);toast('Archive emptied.')});
  if(k==='wipe')conf('Delete all deliveries','Every delivery, open or archived, is deleted for good.','DELETE',()=>{const n=S.records.length;S.records=[];S.sample=false;log(null,`Admin deleted all ${n} deliveries`);toast('All deliveries deleted.')});
  if(k==='adminPass'){form('Change the admin password','At least 10 characters. It replaces the starting password on this device.',[{id:'p1',label:'New password',type:'password',value:''},{id:'p2',label:'Repeat it',type:'password',value:''}],'Save password',(v,c)=>{if(c){const e={};if(v.p1.length<10)e.p1='Use at least 10 characters.';else if(v.p1!==v.p2)e.p2='The two passwords do not match.';return e}
    sha('supplygate-admin:'+v.p1).then(h=>{S.adminHash=h;log(null,'Admin password changed');save()});toast('Admin password changed.')})}
- if(k==='passphrase'){form('Change the workspace passphrase','Everyone who unlocks this device will need the new one. It cannot be recovered if forgotten.',[{id:'p1',label:'New passphrase',type:'password',value:''},{id:'p2',label:'Repeat it',type:'password',value:''}],'Re-encrypt',(v,c)=>{if(c){const e={};if(v.p1.length<10)e.p1='Use at least 10 characters.';else if(v.p1!==v.p2)e.p2='The two passphrases do not match.';return e}
-   const salt=crypto.getRandomValues(new Uint8Array(16));deriveKey(v.p1,salt).then(key=>{ses.salt=salt;ses.key=key;log(null,'Workspace passphrase changed');save();toast('Workspace re-encrypted with the new passphrase.')})})}}
+ if(k==='passphrase'){form('Change the workspace passphrase','This also clears every personal password, so you set a new one for each person afterwards. Use it when someone leaves. It cannot be recovered if forgotten.',[{id:'p1',label:'New passphrase',type:'password',value:''},{id:'p2',label:'Repeat it',type:'password',value:''}],'Re-encrypt',(v,c)=>{if(c){const e={};if(v.p1.length<10)e.p1='Use at least 10 characters.';else if(v.p1!==v.p2)e.p2='The two passphrases do not match.';return e}
+   const salt=crypto.getRandomValues(new Uint8Array(16));deriveKey(v.p1,salt).then(key=>{const n=Object.keys(ses.slots||{}).length;ses.salt=salt;ses.key=key;ses.slots={};log(null,'Workspace passphrase changed'+(n?', all personal passwords cleared':''));save();render();toast(n?'Re-encrypted. Every person now needs a new password from you.':'Workspace re-encrypted with the new passphrase.')})})}}
 async function doExportAdmin(){await save();const name='supplygate-backup-'+today()+'.sgvault',data=store.get();let ok=false;
  try{const dl=window.claude&&window.claude.use?await Promise.race([window.claude.use('downloads'),new Promise(r=>setTimeout(()=>r(null),1500))]):null;if(dl){await dl.save({filename:name,data});ok=true}}catch(e){}
  if(!ok){try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'text/plain'}));a.download=name;if(location.protocol==='file:'||!window.claude){a.click();ok=true}}catch(e){}}
@@ -841,17 +898,24 @@ function vExport(){
  ${can('manage')?b('backup','Encrypted backup','The whole workspace, still encrypted with your passphrase.'):''}</section><div id="expOut"></div>`;
 }
 function vSecurity(){
- const row=(t,d,c)=>`<div class="alert"><div><b>${t}</b><p>${d}</p></div><span class="chip ${c?'c-ok':'c-warn'}" style="margin-left:auto">${c?'Active':'Needs server'}</span></div>`;
- return head('Security','What protects this workspace today, and what the server version adds.')+`<section class="card panel">
- ${row('Encryption at rest','All data is encrypted with AES-256-GCM before it is saved. The key comes from your passphrase (PBKDF2, 310,000 rounds) and is never stored.',1)}
- ${row('Automatic lock','The workspace locks after 15 minutes without activity.',1)}
- ${row('Department permissions','Procurement owns POs and suppliers but cannot change a delivery plan or remove a PO line, Planning owns the delivery plan, Quality and Warehouse own their decisions, suppliers own their shipments. No department can change the data of another department, and Procurement sees every change.',1)}
- ${row('Activity log','Every change is recorded with department and time.',1)}
- ${row('Input checks','PO numbers, quantities and dates are validated, duplicates are blocked, and an ETA shorter than the drive time is refused.',1)}
- ${row('Live truck positions from GPS','Today the map estimates each truck from its dispatch time, the real road distance and a 40 km/h truck average, with a window of 2 hours either side.',0)}
- ${row('Personal logins with 2-step verification','Each person and each supplier signs in with their own account.',0)}
- ${row('Shared live data between devices','Today the data lives encrypted on this device only.',0)}
- ${row('Server-enforced permissions','Rules a user cannot bypass from their own browser.',0)}
+ const row=(t,d,c,l)=>`<div class="alert"><div><b>${t}</b><p>${d}</p></div><span class="chip ${c===1?'c-ok':c===2?'c-neutral':'c-warn'}" style="margin-left:auto;flex-shrink:0">${l||(c===1?'Active':'Check')}</span></div>`;
+ const us=S.users||[],noPw=us.filter(u=>!(ses.slots||{})[u.id]).length,sup=us.filter(u=>u.role==='supplier').length,u=me(),last=S.audit[0],
+  t12=d=>new Date(d).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',hour12:true}),host=syncOn()?SYNC.u.replace(/^https?:\/\//,'').replace(/\/.*$/,''):'',secure=location.protocol==='https:';
+ return head('Security','The real state of this workspace right now, on this device.')+`<section class="card panel"><h2>Working now</h2>
+ ${row('Your session',u?`Signed in as ${esc(u.name)}, ${ROLES[u.role].label}. You cannot switch department.`:`Opened with the workspace passphrase as the owner${ses.admin?', with Admin tools on':''}.`,1,u?'Personal sign-in':'Owner')}
+ ${row('Encryption','Everything is encrypted with AES-256-GCM on this device before it is saved or sent. The key is never stored.',1)}
+ ${syncOn()?row('Where the data is',`An encrypted copy is on this device and on your Supabase project (${esc(host)}). Supabase cannot read it. Saved version ${syncV}${lastSyncAt?', last checked at '+t12(lastSyncAt):''}.`,syncState==='offline'?0:1,syncState==='offline'?'Offline':'Synced'):row('Where the data is','Only on this device, encrypted. Team sync is off, so nobody else sees your changes.',2,'This device only')}
+ ${syncOn()?row('Live updates',wsOk?'The live channel is connected. A change made on one device shows on the others in about a second.':'The live channel is not connected, so this device checks for changes every 3 seconds.',wsOk?1:0,wsOk?'Live':'Every 3 s'):''}
+ ${row('People',us.length?`${plural(us.length,'person')} with a personal sign-in${noPw?`, ${noPw} waiting for a new password`:''}. Anyone without one can only get in with the workspace passphrase.`:'No personal sign-ins yet. Everyone who knows the workspace passphrase can open every department.',us.length&&!noPw?1:0,us.length?(noPw?noPw+' need a password':us.length+' set up'):'None yet')}
+ ${row('Admin password',S.adminHash?'Changed from the starting password.':'Still the short starting password. Change it in Admin tools, Security.',S.adminHash?1:0,S.adminHash?'Changed':'Change it')}
+ ${row('Automatic lock',`Locks after ${LOCKMIN} minutes without activity.`,1)}
+ ${row('Activity log',`${plural(S.audit.length,'entry')} recorded with person, department and time.${last?` Latest: ${esc(last.text)} (${esc(last.who)}).`:''}`,1)}
+ ${row('Connection',secure?`Opened over a secure link (${esc(location.host)}).`:'Opened from a file or an insecure link. Use the https address of the app.',secure?1:0,secure?'Secure':'Not secure')}
+ </section><section class="card panel"><h2>Limits to know</h2>
+ ${row('Department rules are checked on the device','Planning enters POs and owns the plan, Procurement owns suppliers and escalations, Quality and Warehouse own their decisions. The app enforces this, but every signed-in device holds the key to the whole workspace, so a technical person could read other departments.',0,'Device only')}
+ ${sup?row('Supplier sign-ins',`${plural(sup,'supplier sign-in')} exist. The app shows each supplier only its own orders, but its device still holds the key to the whole workspace.`,0,'Risk'):''}
+ ${row('2-step verification','Not available. Sign-in is user name and password only.',2,'Not available')}
+ ${row('Truck positions','Estimated from dispatch time, real road distance and truck speed. Not GPS.',2,'Estimate')}
  </section><div class="tools"><button class="btn" data-act="lock">Lock now</button></div>`;
 }
 
@@ -1105,8 +1169,8 @@ function initMap(){
 /* ---------- detail ---------- */
 function actionsFor(r){const st=stage(r),a=[],role=ses.role;if(role==='supplier'&&r.supplier!==ses.supplier)return a;
  const pre=['ordered','submitted','transit'].includes(st);
- if(role==='procurement'){if(st==='requested')a.push(['assign','Create PO for this request',1]);if(escOpen(r))a.push(['closeEsc','Answer and close escalation',1]);if(st==='rejected'&&!r.replaced)a.push(['replace','Raise replacement PO',1]);if(st==='toplan')a.push(['edit','Edit PO quantity',0])}
- if(role==='planning'){if(st==='toplan')a.push(['planSplit','Create delivery plan',1]);if(st==='ordered')a.push(['plan','Change this delivery',0]);if(pre)a.push(['emailPlan','Email plan to supplier',st==='ordered'&&(r.planChanged||!r.notified)],['call','Log follow-up call',0],['chase','Write follow-up message',0]);if(st==='ordered')a.push(['unplan','Remove from plan',0]);if((pre||st==='toplan')&&!escOpen(r))a.push(['escalate','Escalate to Procurement',0,'danger'])}
+ if(role==='procurement'){if(escOpen(r))a.push(['closeEsc','Answer and close escalation',1])}
+ if(role==='planning'){if(st==='requested')a.push(['assign','Enter PO number',1]);if(st==='rejected'&&!r.replaced)a.push(['replace','Enter replacement PO',1]);if(st==='toplan')a.push(['edit','Edit PO quantity',0]);if(st==='toplan')a.push(['planSplit','Create delivery plan',1]);if(st==='ordered')a.push(['plan','Change this delivery',0]);if(pre)a.push(['emailPlan','Email plan to supplier',st==='ordered'&&(r.planChanged||!r.notified)],['call','Log follow-up call',0],['chase','Write follow-up message',0]);if(st==='ordered')a.push(['unplan','Remove from plan',0]);if((pre||st==='toplan')&&!escOpen(r))a.push(['escalate','Escalate to Procurement',0,'danger'])}
  if(role==='supplier'){if(st==='ordered'&&!r.confirmed)a.push(['confirm','Confirm this delivery',1]);if(pre)a.push(['ship',r.shipment?'Update shipment':'Submit shipment',st==='ordered'&&!!r.confirmed])}
  if(role==='warehouse'){if(['submitted','transit'].includes(st))a.push(['gate','Log truck entry',1]);if(st==='accepted'&&!r.unload)a.push(['unload','Start unloading',1]);if(st==='accepted')a.push(['receive','Receive into stock',!!r.unload]);if(r.gate&&!r.exit&&(r.receipt||st==='rejected'))a.push(['exit','Log truck exit',1]);if(['qc','accepted'].includes(st))a.push(['whReject','Reject at warehouse',0,'danger']);if(r.whReject&&!r.receipt)a.push(['reopen','Withdraw my rejection',0])}
  if(role==='quality'){if(st==='qc')a.push(['qc','Record quality decision',1]);if(r.quality&&!r.receipt&&!r.whReject&&st!=='qc')a.push(['reopen','Change my decision',0])}
@@ -1221,9 +1285,9 @@ function newReq(){
 }
 function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;const T=today();
  const guard=p=>{if(!can(p)){toast('Your department cannot do this.');return false}return true};
- if(kind==='assign'&&guard('assignPO'))form('Create PO for this request',label(r),poFields(r).filter(f=>['po','line','supplier'].includes(f.id)),'Save PO',(v,c)=>{
+ if(kind==='assign'&&guard('assignPO'))form('Enter PO number',label(r),poFields(r).filter(f=>['po','line','supplier'].includes(f.id)),'Save PO',(v,c)=>{
   if(c)return poCheck(Object.assign({material:r.material,qty:r.qty},v),r.id);
-  Object.assign(r,{po:v.po,line:v.line,supplier:v.supplier,poQty:r.qty,docDate:T});log(r,`PO ${v.po} created with ${v.supplier}`);toast('PO saved. Planning can now plan the deliveries.')});
+  Object.assign(r,{po:v.po,line:v.line,supplier:v.supplier,poQty:r.qty,docDate:T});log(r,`PO ${v.po} entered with ${v.supplier}`);toast('PO saved. You can now plan the deliveries.')});
  if(kind==='ship'&&guard('shipment')){const s=r.shipment||{},loc=S.supLoc[r.supplier],site=siteOf(r),h=LOCS[loc]?driveH(loc,site):null,now=new Date();
   form(r.shipment?'Update shipment':'Submit shipment',label(r)+(h?` · about ${Math.round(kmTo(loc,site))} km and ${h.toFixed(1)} hours by road from ${loc} to ${site.name}`:''),[
   {id:'dispatch',label:'Dispatch date',type:'date',value:s.dispatch||T},{id:'time',label:'Dispatch time',type:'time',value:s.at?s.at.slice(11,16):hm24(now)},
@@ -1234,7 +1298,7 @@ function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;con
   if(c){const e={};reqd(v,['dispatch','eta','qty','batch'],e);posNum(v,'qty',e);if(!e.dispatch&&!isDate(v.dispatch))e.dispatch='Pick a date.';if(!e.eta&&!isDate(v.eta))e.eta='Pick a date.';
    if(!e.eta&&!e.dispatch&&v.eta<v.dispatch)e.eta='ETA cannot be before the dispatch date.';
    if(!e.eta&&!e.dispatch&&h){const est=ymd(new Date(new Date(v.dispatch+'T'+(v.time||'08:00')).getTime()+Math.max(0,h-MARGIN)*36e5));if(v.eta<est)e.eta=`The drive from ${loc} takes about ${h.toFixed(1)} hours, so the truck cannot arrive before ${fmt(est)}.`}
-   if(!e.qty&&v.qty>r.qty*1.1)e.qty=`More than 10% above the ordered ${fmtQ(r.qty,r.unit)}. Ask Procurement to update the PO first.`;return e}
+   if(!e.qty&&v.qty>r.qty*1.1)e.qty=`More than 10% above the ordered ${fmtQ(r.qty,r.unit)}. Update the PO quantity first.`;return e}
   r.shipment={dispatch:v.dispatch,at:v.dispatch+'T'+(v.time||'08:00'),eta:v.eta,qty:v.qty,batch:v.batch,truck:v.truck,driver:v.driver,dn:v.dn,coa:v.coa};log(r,`Shipment ${s.dispatch?'updated':'submitted'}: dispatch ${fmt(v.dispatch)} ${t12(v.time)}, ETA ${fmt(v.eta)}, batch ${v.batch}`);toast('Shipment submitted.')})}
  if(kind==='gate'&&guard('gate')){const now=new Date(),s0=r.shipment||{};form('Log truck entry',label(r)+' · '+fmtQ(s0.qty||r.qty,r.unit)+(s0.dn?' · delivery note '+s0.dn:''),[{id:'date',label:'Arrival date',type:'date',value:T},{id:'time',label:'Gate-in time',type:'time',value:hm24(now)},{id:'plate',label:'Truck plate',value:s0.truck||''},{id:'driver',label:'Driver name',value:s0.driver||''},{id:'dnOk',label:'Delivery note matches the PO and quantity',type:'check',value:true},{id:'sealOk',label:'Seal is intact and the truck is clean',type:'check',value:true}],'Log entry',(v,c)=>{
   if(c){const e={};reqd(v,['date','time','plate'],e);if(!e.date&&v.date>T)e.date='Arrival cannot be in the future.';if(!e.date&&v.date<r.shipment.dispatch)e.date='Arrival cannot be before dispatch ('+fmt(r.shipment.dispatch)+').';return e}
@@ -1270,7 +1334,7 @@ function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;con
   log(r,`Delivery plan created: ${parts.map(p=>fmt(p.date)+' '+fmtQ(p.qty,r.unit)).join('; ')}`+(sum<total-1e-6?`; ${fmtQ(total-sum,r.unit)} still to plan`:''));toast('Plan saved. Email it to the supplier for confirmation.')});
  if(kind==='confirm'&&ses.role==='supplier'&&r.supplier===ses.supplier){r.confirmed=new Date().toISOString();log(r,`Supplier confirmed delivery: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);save();closeSheet();render();toast('Delivery confirmed.');return}
  if(kind==='emailPlan'&&ses.role==='planning'){emailPlanFor(r.supplier);return}
- if(kind==='edit'&&guard('editPO')&&stage(r)==='toplan')form('Edit PO quantity',label(r)+' · only before Planning has planned it',[{id:'qty',label:'Quantity ('+r.unit+')',type:'number',value:r.qty}],'Save',(v,c)=>{
+ if(kind==='edit'&&guard('editPO')&&stage(r)==='toplan')form('Edit PO quantity',label(r)+' · only before it is planned',[{id:'qty',label:'Quantity ('+r.unit+')',type:'number',value:r.qty}],'Save',(v,c)=>{
   if(c){const e={};reqd(v,['qty'],e);posNum(v,'qty',e);return e}
   log(r,`PO quantity changed from ${fmtQ(r.qty,r.unit)} to ${fmtQ(v.qty,r.unit)}`);r.qty=v.qty;r.poQty=v.qty;toast('PO updated. Planning has been alerted.')});
  if(kind==='reopen'&&((ses.role==='quality'&&r.quality&&!r.whReject)||(ses.role==='warehouse'&&r.whReject)))form(ses.role==='quality'?'Change my decision':'Withdraw my rejection','This clears your current decision so you can record a new one.',[{id:'why',label:'Reason',type:'textarea',value:''}],'Clear decision',(v,c)=>{
@@ -1322,10 +1386,10 @@ async function doExport(kind){
 /* ---------- events ---------- */
 document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(!t)return;const a=t.dataset.act;
  if(a==='backdrop'){if(e.target===t)closeSheet();return}
- if(a==='join'){sheet(`<h2>Join a team workspace</h2><p class="muted" style="margin:0">Paste the team code your admin sent you. It starts with SG1. You will still need the team passphrase to unlock.</p><div class="fld"><label for="joinCode">Team code</label><textarea id="joinCode" style="min-height:120px;font-family:monospace;font-size:12px"></textarea><div class="err" id="joinErr"></div></div><div class="tools"><button class="btn pri" data-act="joinGo">Join</button><button class="btn" data-act="close">Cancel</button></div>`);return}
+ if(a==='join'){sheet(`<h2>Join a team workspace</h2><p class="muted" style="margin:0">Paste the team code your admin sent you. It starts with SG1. After joining, sign in with your own user name and password.</p><div class="fld"><label for="joinCode">Team code</label><textarea id="joinCode" style="min-height:120px;font-family:monospace;font-size:12px"></textarea><div class="err" id="joinErr"></div></div><div class="tools"><button class="btn pri" data-act="joinGo">Join</button><button class="btn" data-act="close">Cancel</button></div>`);return}
  if(a==='joinGo'){const cfg=readTeamCode($('#joinCode').value),er=$('#joinErr');if(!cfg){er.textContent='This is not a SupplyGate team code. Copy it again in full.';return}
   er.textContent='Connecting…';rpc('sg_pull',{p_k:cfg.w},cfg).then(a=>{const row=a&&a[0];if(!row){er.textContent='No workspace is saved under this code yet. Ask the admin to turn team sync on first.';return}
-   SYNC=cfg;try{localStorage.setItem('supplygate.sync',JSON.stringify(cfg))}catch(e){}store.set(row.data);setV(row.version);setDirty(false);closeSheet();renderLock();toast('Team workspace found. Unlock it with the team passphrase.')}).catch(()=>{er.textContent='Could not reach the team server. Check your internet connection, and that this app is opened from its own web address.'});return}
+   SYNC=cfg;try{localStorage.setItem('supplygate.sync',JSON.stringify(cfg))}catch(e){}store.set(row.data);setV(row.version);setDirty(false);liveStart();closeSheet();renderLock();toast('Team workspace found. Sign in with your user name and password.')}).catch(()=>{er.textContent='Could not reach the team server. Check your internet connection, and that this app is opened from its own web address.'});return}
  if(a==='syncOnBtn'&&ses.admin){syncEnable($('#syU').value,$('#syK').value);return}
  if(a==='syncOff'&&ses.admin){syncDisable();render();toast('Team sync is off on this device. The data on Supabase is untouched.');return}
  if(a==='syncNow'){syncTick().then(()=>toast(syncState==='ok'?'Up to date with the team.':'Could not reach the team server.'));return}
@@ -1346,6 +1410,12 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  if(a==='roleSupplier'){ses.role='supplier';ses.supplier=$('#supSel').value;ui.view='desk';render();return}
  if(a==='lock'){lock();return}
  if(a==='mute'){muted=!muted;PREF.sound=muted?'off':'on';applyPrefs();$('#alarm').innerHTML=alarmHtml();return}
+ if(a==='myPass'&&ses.user){myPassword();return}
+ if(a==='userAdd'&&ses.admin){userForm();return}
+ if(a==='userEdit'&&ses.admin){userForm(S.users.find(u=>u.id===t.dataset.id));return}
+ if(a==='userDel'&&ses.admin){const u=S.users.find(x=>x.id===t.dataset.id);sheet(`<h2>Remove ${esc(u.name)}?</h2><p class="muted" style="margin:0">Their user name and password stop working on every device after the next sync.</p><div class="tools"><button class="btn danger" data-act="userDelGo" data-id="${esc(u.id)}">Remove</button><button class="btn" data-act="close">Cancel</button></div>`);return}
+ if(a==='userDelGo'&&ses.admin){const u=S.users.find(x=>x.id===t.dataset.id);S.users=S.users.filter(x=>x!==u);delete ses.slots[u.id];log(null,'Admin removed the sign-in of '+u.name);save();closeSheet();render();toast(u.name+' can no longer sign in.');return}
+ if((a==='switch'||a==='role'||a==='roleSupplier'||a==='adminLogin')&&ses.user)return;
  if(a==='switch'){closeSheet();ui.q='';ui.fStage='';ui.fCat='';ui.arch=false;renderRoles();return}
  if(a==='nav'){ui.view=t.dataset.view;render();window.scrollTo(0,0);return}
  if(a==='open'){e.stopPropagation();if(ui.q)remember();openDetail(t.dataset.id);return}
