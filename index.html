@@ -168,6 +168,7 @@ tbody tr:hover{background:var(--glass2)}
 .map3d{position:relative;height:min(64vh,560px);min-height:380px;border-radius:21px;overflow:hidden;background:radial-gradient(120% 90% at 50% 0%,#14406A,#081220 72%)}
 .map3d canvas{width:100%;height:100%;display:block;touch-action:pan-y;cursor:grab}
 #maplabels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.maplegend{display:flex;flex-wrap:wrap;gap:6px 14px;padding:10px 14px;font-size:12px;color:var(--muted)}.maplegend span{display:inline-flex;align-items:center;gap:6px}.maplegend i{width:12px;height:12px;border-radius:3px;display:inline-block}.ml.road{font-style:italic;font-weight:500;font-size:10px;color:#3a4652;text-shadow:0 0 3px #fff,0 0 3px #fff;opacity:.85}
 .ml{position:absolute;left:0;top:0;white-space:nowrap;font-size:11px;font-weight:600;color:#DCE8F5;text-shadow:0 1px 3px #000;padding:2px 6px;will-change:transform}
 .ml.fac{background:rgba(95,207,173,.92);color:#07261F;text-shadow:none;border-radius:999px;padding:4px 10px;font-size:12px}
 button.ml.trk{pointer-events:auto;cursor:pointer;background:rgba(255,255,255,.18);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.4);border-radius:999px;color:#fff;padding:5px 11px;font-family:inherit}
@@ -377,14 +378,14 @@ const sha=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new T
 
 /* ---------- roles & permissions ---------- */
 const ROLES={
- procurement:{label:'Procurement',icon:'handshake',desc:'Agrees deals and prices, owns suppliers, rates delivery accuracy, answers escalations.'},
- planning:{label:'Planning',icon:'plans',desc:'Enters the PO number, builds the delivery plan and follows it with the supplier.'},
+ procurement:{label:'Procurement',icon:'handshake',desc:'Converts approved PRs to POs, issues contracts, monitors every order, answers escalations.'},
+ planning:{label:'Planning',icon:'plans',desc:'Raises PRs, creates POs from contracts, owns the delivery plan and supplier follow-up.'},
  quality:{label:'Quality',icon:'flask',desc:'Approves or rejects each delivery at the gate.'},
  warehouse:{label:'Warehouse',icon:'box',desc:'Registers arrivals, receives stock, rejects on warehouse grounds.'},
  supplier:{label:'Supplier',icon:'truck',desc:'Sees the delivery plan, confirms it and submits shipments.'}
 };
 const PERM={ // each department changes only its own data
- importOrders:['planning'],createPO:['planning'],editPO:['planning'],cancel:[],assignPO:['planning'],manage:['procurement'],
+ importOrders:['planning','procurement'],createPO:['procurement'],editPO:['planning','procurement'],cancel:[],assignPO:['procurement'],manage:['procurement'],contract:['procurement'],callOff:['planning'],viewContracts:['procurement','planning'],viewMap:['planning','procurement','warehouse'],
  createRequest:['planning'],editPlan:['planning'],shipment:['supplier'],gate:['warehouse'],receive:['warehouse'],quality:['quality'],
  viewPlans:['planning','procurement','supplier'],viewGate:['warehouse','quality'],viewSuppliers:['procurement','planning'],viewAudit:['procurement','planning']
 };
@@ -408,7 +409,7 @@ async function encryptState(){
  return JSON.stringify({v:1,salt:b64(ses.salt),iv:b64(iv),ct:b64(new Uint8Array(ct)),users:ses.slots||{}});
 }
 let saving=Promise.resolve();
-function save(){saving=saving.then(async()=>{if(ses.key){store.set(await encryptState());queuePush()}}).catch(()=>toast('Could not save. Check browser storage.'));return saving}
+function save(){saving=saving.then(async()=>{if(ses.portalMode){await portalSave();return}if(ses.key){store.set(await encryptState());queuePush()}}).catch(()=>toast('Could not save. Check browser storage.'));return saving}
 
 /* ---------- team sync through Supabase (optional) ----------
    The encrypted vault is stored as one row. Supabase only ever sees ciphertext. */
@@ -424,7 +425,7 @@ async function rpc(fn,body,cfg){cfg=cfg||SYNC;const h={'Content-Type':'applicati
 const teamCode=()=>'SG1.'+btoa(unescape(encodeURIComponent(JSON.stringify(SYNC))));
 function readTeamCode(t){try{const o=JSON.parse(decodeURIComponent(escape(atob(String(t).trim().replace(/^SG1\./,'')))));return o.u&&o.k&&o.w?{u:o.u,k:o.k,w:o.w}:null}catch(e){return null}}
 function queuePush(){if(!syncOn())return;setDirty(true);clearTimeout(pushT);pushT=setTimeout(syncPush,150)}
-async function syncPush(){if(!syncOn()||!ses.key)return;try{setSync('busy');const v=await rpc('sg_push',{p_k:SYNC.w,p_data:store.get(),p_version:syncV});if(v>0){setV(v);setDirty(false);setSync('ok');liveTell()}else await adopt(true)}catch(e){setSync('offline')}}
+async function syncPush(){if(!syncOn()||!ses.key)return;try{setSync('busy');const v=await rpc('sg_push',{p_k:SYNC.w,p_data:store.get(),p_version:syncV});if(v>0){setV(v);setDirty(false);setSync('ok');liveTell();portalPublish()}else await adopt(true)}catch(e){setSync('offline')}}
 async function adopt(conflict){const a=await rpc('sg_pull',{p_k:SYNC.w}),row=a&&a[0];if(!row)return;
  try{const v=JSON.parse(row.data),pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},ses.key,unb64(v.ct));S=JSON.parse(new TextDecoder().decode(pt));ses.salt=unb64(v.salt);ses.slots=v.users||{};migrate();store.set(row.data);if(ses.user){const u=me();if(!u){lock();toast('Your sign-in was removed by the admin.');return}if(u.role!==ses.role||(u.supplier||null)!==ses.supplier){ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk'}}setV(row.version);setDirty(false);
   if(conflict)closeSheet();if(ses.role)render();setSync('ok');toast(conflict?'A colleague saved at the same moment. Their version is loaded, so repeat your last change.':'Updated with the team’s latest changes.')}
@@ -455,6 +456,67 @@ async function syncEnable(u,k){const cfg={u:u.trim(),k:k.trim(),w:[...crypto.get
  SYNC=cfg;try{localStorage.setItem('supplygate.sync',JSON.stringify(cfg))}catch(e){}setV(0);liveStart();await save();clearTimeout(pushT);await syncPush();log(null,'Team sync turned on');render();toast(syncState==='ok'?'Team sync is on. Share the team code with your colleagues.':'Saved here, but the first upload failed. It will retry.')}
 function syncDisable(){liveStop();SYNC=null;try{localStorage.removeItem('supplygate.sync');localStorage.removeItem('supplygate.syncv');localStorage.removeItem('supplygate.dirty')}catch(e){}syncV=0;dirty=false;syncState='off'}
 
+/* ---------- supplier portal ----------
+   A supplier never gets the workspace key. Internal devices publish, per supplier, one small encrypted
+   copy holding only that supplier's own deliveries. The supplier's link holds the key to that copy only.
+   What the supplier does (confirm, submit shipment) comes back as encrypted messages that internal devices check and apply. */
+const PSEE=/^(Delivery plan|Removed from the delivery plan|Truck |Arrived at gate|Unloading|Quality decision|Received|Rejected by Warehouse|Warehouse rejection withdrawn|PO created|PO quantity changed|Cancelled)/;
+const PFIELDS=['id','po','line','material','category','supplier','qty','poQty','unit','promised','required','requiredTime','priority','part','dest','confirmed','shipment','gate','unload','exit','receipt','quality','whReject','notified','planChanged','planned','docDate','cancelled','entered','enteredAt','matCode','contract'];
+let PORTAL=null,pKeys=null,pBase={},pPending={},pVer=0,pubDone={},inboxSeen=-1,inboxBusy=false;
+const hexBytes=h=>Uint8Array.from(h.match(/../g).map(x=>parseInt(x,16)));
+const rndHex=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>b.toString(16).padStart(2,'0')).join('');
+async function portalKeys(sec){return{aes:await crypto.subtle.importKey('raw',hexBytes(await sha('sg-portal-key:'+sec)),{name:'AES-GCM'},false,['encrypt','decrypt']),out:'p-out-'+(await sha('sg-portal-out:'+sec)).slice(0,40),pid:(await sha('sg-portal-id:'+sec)).slice(0,16)}}
+const inboxKey=async w=>'p-in-'+(await sha('sg-inbox:'+w)).slice(0,40);
+async function pEnc(aes,o){const iv=crypto.getRandomValues(new Uint8Array(12));return{iv:b64(iv),ct:b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},aes,new TextEncoder().encode(JSON.stringify(o)))))}}
+async function pDec(aes,o){return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(o.iv)},aes,unb64(o.ct))))}
+async function pushAny(cfg,k,data){let v=await rpc('sg_version',{p_k:k},cfg);for(let i=0;i<3;i++){const r=await rpc('sg_push',{p_k:k,p_data:data,p_version:v},cfg);if(r>0)return r;v=-r}return 0}
+function portalView(sup){const pick=r=>{const o={};for(const f of PFIELDS)if(r[f]!==undefined)o[f]=r[f];return o};
+ return{supplier:sup,records:S.records.filter(r=>r.supplier===sup&&r.po&&!r.cancelled).map(pick),supLoc:{[sup]:S.supLoc[sup]},supInfo:{[sup]:(S.supInfo||{})[sup]},sites:S.sites,rules:S.rules||{},audit:S.audit.filter(e=>e.sup===sup&&PSEE.test(e.text)).slice(0,80).map(e=>({t:e.t,role:e.role,who:e.role==='supplier'?e.who:ROLES[e.role]?ROLES[e.role].label:'',text:e.text,ref:e.ref,sup}))}}
+async function portalPublish(){if(!syncOn()||!ses.key||!S||!S.portal)return;for(const[sup,p]of Object.entries(S.portal)){if(!S.suppliers.includes(sup))continue;try{const view=portalView(sup),h=await sha(JSON.stringify(view));if(pubDone[sup]===h)continue;const ks=await portalKeys(p.s);view.at=new Date().toISOString();if(await pushAny(SYNC,ks.out,JSON.stringify(await pEnc(ks.aes,view))))pubDone[sup]=h}catch(e){}}}
+async function portalOff(sec){try{const ks=await portalKeys(sec);await pushAny(SYNC,ks.out,'{"off":1}')}catch(e){}}
+async function portalLink(sup){const p=S.portal[sup];return location.origin+location.pathname+'#p='+btoa(JSON.stringify({u:SYNC.u,k:SYNC.k,s:p.s,i:await inboxKey(SYNC.w)})).replace(/=+$/,'')}
+const cleanStr=(x,n)=>String(x==null?'':x).slice(0,n||60);
+function applyPortal(sup,o){const note=(r,text)=>S.audit.unshift({t:new Date().toISOString(),role:'supplier',who:'Supplier ('+sup+')',text,ref:r?(r.po||r.id):'',sup});
+ if(o.kind==='hello'){const p=S.portal[sup];p.devs=p.devs||{};if(!p.devs[o.dev]){const first=!Object.keys(p.devs).length;p.devs[o.dev]={first:new Date().toISOString(),ua:cleanStr(o.ua,40)};note(null,'Supplier portal opened on a new device: '+cleanStr(o.ua,40));if(!first)accessAlert(`${sup}: the supplier portal link was opened on another device (${cleanStr(o.ua,40)}). If you did not expect this, reset the link.`)}p.last=new Date().toISOString();return true}
+ const r=S.records.find(x=>x.id===o.id);if(!r||r.supplier!==sup||r.cancelled)return false;const st=stage(r);
+ if(o.kind==='confirm'){if(st!=='ordered'||r.confirmed)return false;r.confirmed=new Date().toISOString();note(r,`Supplier confirmed delivery: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);return true}
+ if(o.kind==='ship'){const v=o.shipment||{},q=+v.qty;if(!['ordered','submitted','transit'].includes(st)||!isDate(v.dispatch)||!isDate(v.eta)||!(q>0)||q>r.qty*1.1||v.eta<v.dispatch)return false;const had=!!r.shipment,tm=/^\d\d:\d\d$/.test(String(v.at||'').slice(11,16))?String(v.at).slice(11,16):'08:00';
+  r.shipment={dispatch:v.dispatch,at:v.dispatch+'T'+tm,eta:v.eta,qty:q,batch:cleanStr(v.batch),truck:cleanStr(v.truck),driver:cleanStr(v.driver),dn:cleanStr(v.dn),coa:!!v.coa};note(r,`Shipment ${had?'updated':'submitted'}: dispatch ${fmt(v.dispatch)} ${t12(tm)}, ETA ${fmt(v.eta)}, batch ${cleanStr(v.batch)}`);return true}
+ return false}
+async function inboxCheck(){if(inboxBusy||!syncOn()||!ses.key||!ses.role||ses.portalMode||!S||!S.portal||!Object.keys(S.portal).length||document.hidden||$('#modal').innerHTML)return;inboxBusy=true;
+ try{const ik=await inboxKey(SYNC.w),v=await rpc('sg_version',{p_k:ik});if(!v||v===inboxSeen)return;const a=await rpc('sg_pull',{p_k:ik});let msgs=[];try{msgs=JSON.parse(a[0].data)}catch(e){}
+  if(!Array.isArray(msgs)||!msgs.length){inboxSeen=v;return}const keys={};for(const[sup,p]of Object.entries(S.portal)){const ks=await portalKeys(p.s);keys[ks.pid]={sup,aes:ks.aes}}
+  let n=0;S.inboxDone=S.inboxDone||[];for(const m of msgs.slice(0,200)){if(!m||S.inboxDone.includes(m.n))continue;const k=keys[m.pid];if(!k)continue;let o;try{o=await pDec(k.aes,m)}catch(e){continue}if(applyPortal(k.sup,o))n++;S.inboxDone.push(m.n)}
+  S.inboxDone=S.inboxDone.slice(-400);if(n){await save();render()}const r=await rpc('sg_push',{p_k:ik,p_data:'[]',p_version:v});inboxSeen=r>0?r:-1}catch(e){}finally{inboxBusy=false}}
+setInterval(inboxCheck,5000);
+/* --- the supplier's side --- */
+const devId=()=>{try{let d=localStorage.getItem('supplygate.dev');if(!d){d=rndHex(8);localStorage.setItem('supplygate.dev',d)}return d}catch(e){return'nostore'}};
+const uaShort=()=>{const u=navigator.userAgent,b=/Edg\//.test(u)?'Edge':/Chrome\//.test(u)?'Chrome':/Firefox\//.test(u)?'Firefox':/Safari\//.test(u)?'Safari':'Browser',o=/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad/.test(u)?'iPhone or iPad':/Mac OS/.test(u)?'Mac':/Linux/.test(u)?'Linux':'device';return b+' on '+o};
+async function portalSend(msgs){if(!msgs.length)return true;const out=[];for(const o of msgs)out.push(Object.assign({pid:pKeys.pid,n:rndHex(8)},await pEnc(pKeys.aes,o)));
+ for(let i=0;i<4;i++){try{const v=await rpc('sg_version',{p_k:PORTAL.i},PORTAL);let cur=[];if(v){const a=await rpc('sg_pull',{p_k:PORTAL.i},PORTAL);try{cur=JSON.parse(a[0].data)}catch(e){}if(!Array.isArray(cur))cur=[]}const r=await rpc('sg_push',{p_k:PORTAL.i,p_data:JSON.stringify(cur.concat(out).slice(-300)),p_version:v},PORTAL);if(r>0)return true}catch(e){await new Promise(r=>setTimeout(r,700))}}return false}
+async function portalSave(){const msgs=[];for(const r of S.records){const b=pBase[r.id]||{};if(r.confirmed&&!b.confirmed&&!(pPending[r.id]||{}).confirmed){msgs.push({kind:'confirm',id:r.id});(pPending[r.id]=pPending[r.id]||{}).confirmed=r.confirmed}
+  const sj=JSON.stringify(r.shipment||null);if(r.shipment&&sj!==JSON.stringify(b.shipment||null)&&sj!==(pPending[r.id]||{}).ship){msgs.push({kind:'ship',id:r.id,shipment:r.shipment});(pPending[r.id]=pPending[r.id]||{}).ship=sj}}
+ if(msgs.length&&!(await portalSend(msgs)))toast('Could not send. Check your internet connection and try again.')}
+function portalDead(msg){S=null;ses={key:null,salt:null,role:null,supplier:null};$('#modal').innerHTML='';$('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<div><b>SupplyGate</b><div class="muted" style="font-size:13px">Supplier portal</div></div></div><h1 style="font-size:20px">${esc(msg)}</h1><p class="muted" style="margin:0">Ask your contact at the plant for a new portal link.</p></div></div>`}
+async function portalLoad(first){let row;try{if(!first){const v=await rpc('sg_version',{p_k:pKeys.out},PORTAL);if(v===pVer)return}const a=await rpc('sg_pull',{p_k:pKeys.out},PORTAL);row=a&&a[0]}catch(e){if(first)portalDead('Could not reach the server. Check your internet connection and reload.');return}
+ if(!row){portalDead('This portal link is not active.');return}let view;try{view=await pDec(pKeys.aes,JSON.parse(row.data))}catch(e){portalDead('This portal link was turned off.');return}pVer=row.version;
+ if($('#modal').innerHTML&&!first){pVer=-1;return}
+ pBase={};for(const r of view.records){pBase[r.id]={confirmed:r.confirmed,shipment:r.shipment};const pd=pPending[r.id];if(pd){if(r.confirmed)delete pd.confirmed;else if(pd.confirmed)r.confirmed=pd.confirmed;if(pd.ship){if(JSON.stringify(r.shipment||null)===pd.ship)delete pd.ship;else r.shipment=JSON.parse(pd.ship)}}r.history=r.history||[]}
+ let seen={};try{seen=JSON.parse(localStorage.getItem('supplygate.pseen')||'{}')}catch(e){}
+ S={records:view.records,suppliers:[view.supplier],supLoc:view.supLoc||{},supInfo:view.supInfo||{},sites:view.sites,audit:view.audit||[],rules:view.rules,recent:[],seenSup:seen,seenProc:'',seq:0,users:[]};migrate();
+ ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';render()}
+async function portalBoot(cfg){PORTAL=cfg;try{localStorage.setItem('supplygate.portal',JSON.stringify(cfg))}catch(e){}pKeys=await portalKeys(cfg.s);
+ $('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<b>SupplyGate</b></div><p class="muted" style="margin:0">Opening your supplier portal…</p></div></div>`;
+ await portalLoad(true);if(S){portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);setInterval(()=>{if(!document.hidden&&S)portalLoad(false)},5000)}}
+/* ---------- access alarms: new devices, wrong-password bursts, portal links opened elsewhere ---------- */
+let alertN=-1;
+function accessAlert(text){S.access=S.access||[];S.access.unshift({t:new Date().toISOString(),text});S.access=S.access.slice(0,60)}
+const unseenAccess=()=>S&&S.access?S.access.filter(a=>!a.seen).length:0;
+const fails=n=>{try{if(n===undefined)return+(localStorage.getItem('supplygate.fails')||0);localStorage.setItem('supplygate.fails',n)}catch(e){return 0}};
+function signedIn(who){S.devices=S.devices||{};const d=devId(),known=Object.keys(S.devices).length,f=fails();let ch=false;
+ if(!S.devices[d]){S.devices[d]={first:new Date().toISOString(),who,ua:uaShort()};if(known)accessAlert(`New device: ${who} signed in on ${uaShort()} for the first time.`);ch=true}
+ if(f>=3){accessAlert(`${f} wrong password attempts on a device (${uaShort()}) before ${who} signed in.`);ch=true}fails(0);if(ch)save()}
+
 /* ---------- state ---------- */
 let S=null; // {records,suppliers,audit,seq,sample}
 let ses={key:null,salt:null,role:null,supplier:null};
@@ -468,15 +530,15 @@ async function unwrapWith(slot,pass){const k=await deriveKey(pass,unb64(slot.s))
  return crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt'])}
 const me=()=>ses.user&&S&&(S.users||[]).find(u=>u.id===ses.user);
 const pwProblem=p=>p.length<8?'Use at least 8 characters.':'';
-function userForm(u){const roles=Object.entries(ROLES).map(([k,r])=>r.label),sup=S.suppliers.length?S.suppliers:['(no suppliers yet)'];
+function userForm(u){const roles=Object.entries(ROLES).filter(([k])=>k!=='supplier').map(([k,r])=>r.label),sup=S.suppliers.length?S.suppliers:['(no suppliers yet)'];
  form(u?'Edit '+u.name:'Add a person',u?'Change the department. Leave the password empty to keep the current one.':'They sign in with this user name and password. Give them the password yourself; they can change it after signing in.',
  [u?{id:'name',label:'User name',type:'static',value:u.name}:{id:'name',label:'User name',value:'',hint:'for example ahmed.s'},
   {id:'role',label:'Department',type:'select',options:roles,value:u?ROLES[u.role].label:roles[1]},
-  {id:'sup',label:'Supplier company (only for the Supplier role)',type:'select',options:sup,value:u&&u.supplier||sup[0]},
+  
   {id:'p1',label:u?'New password (optional)':'Starting password',type:'password',value:''}],u?'Save':'Add person',(v,c)=>{
   const id=u?u.id:uid(v.name),role=Object.keys(ROLES).find(k=>ROLES[k].label===v.role);
   if(c){const e={};if(!u){if(!/^[a-z0-9._-]{3,30}$/.test(id))e.name='Use 3 to 30 letters, numbers, dots or dashes. No spaces.';else if(id==='admin')e.name='This name is reserved.';else if((S.users||[]).some(x=>x.id===id))e.name='This user name is already taken.'}
-   if(role==='supplier'&&!S.suppliers.length)e.sup='Add a supplier first.';if(!u||v.p1){const pe=pwProblem(v.p1);if(pe)e.p1=pe}return e}
+   if(!u||v.p1){const pe=pwProblem(v.p1);if(pe)e.p1=pe}return e}
   (async()=>{S.users=S.users||[];ses.slots=ses.slots||{};if(v.p1)ses.slots[id]=await wrapFor(v.p1);
    if(u){u.role=role;u.supplier=role==='supplier'?v.sup:null;if(v.p1)u.reset=false;log(null,`Admin updated the sign-in for ${u.name} (${ROLES[role].label})`+(v.p1?', new password set':''))}
    else{S.users.push({id,name:v.name.trim(),role,supplier:role==='supplier'?v.sup:null,created:new Date().toISOString()});log(null,`Admin added a sign-in: ${v.name.trim()} (${ROLES[role].label})`)}
@@ -563,7 +625,7 @@ function trip(r){const loc=S.supLoc[r.supplier];if(!r.shipment||!LOCS[loc])retur
  const now=Date.now(),latest=end.getTime()+MARGIN*36e5;return{loc,site,h,start,end,early:new Date(end.getTime()-MARGIN*36e5),latest:new Date(latest),km:Math.round(kmTo(loc,site)),p:Math.min(1,Math.max(0,(now-start)/(end-start))),overdue:!r.gate&&now>latest,lateMin:Math.max(0,Math.round((now-latest)/6e4))}}
 const winT=t=>(ymd(t.end)===today()?'today':fmt(ymd(t.end)))+' between '+fmtT(t.early)+' and '+fmtT(t.latest);
 const fmtDur=m=>m<60?m+' min':Math.floor(m/60)+' h'+(m%60?' '+m%60+' min':'');
-function migrate(){applyRules();applyPrefs();muted=PREF.sound==='off';if(!S.sites||!S.sites.length)S.sites=[{id:'main',name:FACTORY.name,kind:'Factory',lon:FACTORY.lon,lat:FACTORY.lat,address:'Nubaria, Beheira',contact:'',phone:'',hours:'Sunday to Thursday, 8:00 AM to 4:00 PM'}];S.sites[0].name=FACTORY.name;S.supLoc=S.supLoc||{};S.supInfo=S.supInfo||{};for(const r of S.records)if(r.po&&r.promised&&r.planned===undefined){r.planned=true;if(S.sample){r.notified=r.notified||r.enteredAt||new Date().toISOString();r.confirmed=r.confirmed||r.notified}}if(S.sample){const d={'Supplier A':'10th of Ramadan','Supplier B':'6th of October','Supplier C':'Alexandria port','Supplier D':'Borg El Arab'};for(const k in d)if(S.suppliers.includes(k)&&!S.supLoc[k])S.supLoc[k]=d[k]}}
+function migrate(){S.portal=S.portal||{};S.contracts=S.contracts||[];if(S.users&&S.users.some(u=>u.role==='supplier')){S.users=S.users.filter(u=>u.role!=='supplier')}applyRules();applyPrefs();muted=PREF.sound==='off';if(!S.sites||!S.sites.length)S.sites=[{id:'main',name:FACTORY.name,kind:'Factory',lon:FACTORY.lon,lat:FACTORY.lat,address:'Nubaria, Beheira',contact:'',phone:'',hours:'Sunday to Thursday, 8:00 AM to 4:00 PM'}];S.sites[0].name=FACTORY.name;S.supLoc=S.supLoc||{};S.supInfo=S.supInfo||{};for(const r of S.records)if(r.po&&r.promised&&r.planned===undefined){r.planned=true;if(S.sample){r.notified=r.notified||r.enteredAt||new Date().toISOString();r.confirmed=r.confirmed||r.notified}}if(S.sample){const d={'Supplier A':'10th of Ramadan','Supplier B':'6th of October','Supplier C':'Alexandria port','Supplier D':'Borg El Arab'};for(const k in d)if(S.suppliers.includes(k)&&!S.supLoc[k])S.supLoc[k]=d[k]}}
 
 /* ---------- business logic ---------- */
 const STAGES={requested:['Requested, no PO','c-neutral'],toplan:['Needs delivery plan','c-warn'],ordered:['Planned, awaiting shipment','c-neutral'],submitted:['Shipment submitted','c-info'],transit:['In transit','c-info'],
@@ -601,7 +663,7 @@ function insights(){
  for(const r of S.records){const st=stage(r),L=label(r);
   if(escOpen(r)&&isOpen(r)){add('crit',L+': escalated by Planning',`${r.escalation.reason} ${plural((r.calls||[]).length,'follow-up call')} logged. Step in with ${r.supplier||'the supplier'} and close the escalation when it is solved.`,['procurement'],r.id);add('info',L+': escalated to Procurement',`Waiting for Procurement's support since ${whenT(new Date(r.escalation.t))}.`,['planning'],r.id)}
   if(st==='requested'){const d=dayDiff(r.required,T);const best=stats.filter(s=>s.pct!==null&&S.records.some(x=>x.supplier===s.name&&x.category===r.category)).sort((a,b)=>b.pct-a.pct)[0];
-   add(d<=10?'crit':'warn',L+': no PO yet',`Planning needs it ${d>=0?'in '+plural(d,'day'):plural(-d,'day')+' ago'}.`+(best?` Best record for ${r.category}: ${best.name}, ${best.pct}% on time.`:''),['procurement','planning'],r.id)}
+   add(d<=10?'crit':'warn',L+(r.prApproved?': approved PR waiting for a PO':': PR not approved yet'),`${r.pr?'PR '+r.pr+'. ':''}Needed ${d>=0?'in '+plural(d,'day'):plural(-d,'day')+' ago'}.`+(best?` Best record for ${r.category}: ${best.name}, ${best.pct}% on time.`:''),['procurement','planning'],r.id)}
   if(st==='toplan')add('warn',L+': needs a delivery plan',`${fmtQ(r.qty,r.unit)} to plan with ${r.supplier}. ${r.docDate?'PO dated '+fmt(r.docDate)+'. ':''}Split it into deliveries with dates and quantities.`,pl(r),r.id);
   if(st==='ordered'&&r.promised){const d=dayDiff(r.promised,T);
    const nc=(r.calls||[]).length,tail=escOpen(r)?'':nc>=2?` ${nc} calls are logged. Escalate to Procurement if the supplier still gives no date.`:` ${plural(nc,'follow-up call')} logged so far.`;
@@ -642,13 +704,13 @@ function insights(){
 }
 function nextStep(r){
  switch(stage(r)){
-  case'requested':return['Planning','enter the PO number once Procurement has agreed the deal.'];
+  case'requested':return r.prApproved?['Procurement','convert the approved PR to a PO, release it and share it with the supplier.']:['Planning','get the PR approved.'];
   case'toplan':return['Planning','create the delivery plan: dates and quantities.'];
   case'ordered':return r.planChanged||!r.notified?['Planning','email the plan to the supplier.']:!r.confirmed?['Supplier','confirm the delivery date and quantity.']:['Supplier','submit the shipment when it is dispatched.'];
   case'submitted':case'transit':return['Warehouse','register the truck when it arrives at the gate.'];
   case'qc':return['Quality',r.quality?'close the on-hold decision.':'check the delivery and record the decision.'];
   case'accepted':return['Warehouse','post the received quantity and GRN.'];
-  case'rejected':return[r.replaced?'Planning':'Procurement and Planning',r.replaced?'follow the replacement order.':'agree the claim with the supplier, then Planning enters the replacement PO.'];
+  case'rejected':return['Procurement',r.replaced?'follow the replacement order.':'agree the claim with the supplier and raise a replacement PO.'];
   case'received':return['Nobody','this delivery is complete.'];
   default:return['Nobody','this entry is cancelled.'];
  }
@@ -679,17 +741,18 @@ function renderLock(msg){
  $('#lockform').onsubmit=async e=>{e.preventDefault();const pw=$('#pw').value,err=$('#lockerr');
   try{
    if(has){const v=JSON.parse(store.get());const salt=unb64(v.salt),un=uid($('#un').value);let key,pt;err.textContent='';
-    if(un){const slot=(v.users||{})[un];try{if(!slot)await deriveKey(pw,salt);key=await unwrapWith(slot,pw);pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){err.textContent='Wrong user name or password.';return}}
-    else{key=await deriveKey(pw,salt);try{pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){err.textContent='Wrong passphrase. If you have a user name, type it above.';return}}
+    if(un){const slot=(v.users||{})[un];try{if(!slot)await deriveKey(pw,salt);key=await unwrapWith(slot,pw);pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){fails(fails()+1);err.textContent='Wrong user name or password.';return}}
+    else{key=await deriveKey(pw,salt);try{pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct))}catch(x){fails(fails()+1);err.textContent='Wrong passphrase. If you have a user name, type it above.';return}}
     S=JSON.parse(new TextDecoder().decode(pt));migrate();ses.key=key;ses.salt=salt;ses.slots=v.users||{};
     if(un){const u=(S.users||[]).find(x=>x.id===un);if(!u){lock();toast('This sign-in was removed. Ask your admin.');return}
      try{localStorage.setItem('supplygate.lastuser',u.name)}catch(e){}
-     ses.user=un;ses.admin=false;ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk';render();if(syncOn())setTimeout(()=>{dirty?syncPush():syncTick()},300);return}
+     ses.user=un;ses.admin=false;ses.role=u.role;ses.supplier=u.role==='supplier'?u.supplier:null;ui.view='desk';signedIn(u.name);render();if(syncOn())setTimeout(()=>{dirty?syncPush():syncTick()},300);return}
    }else{
     if(pw.length<10){err.textContent='Use at least 10 characters.';return}
     if(pw!==$('#pw2').value){err.textContent='The two passphrases do not match.';return}
     ses.salt=crypto.getRandomValues(new Uint8Array(16));ses.key=await deriveKey(pw,ses.salt);S=seed($('#smp').checked);migrate();await save();
    }
+   if(has)signedIn('The owner (passphrase)');else{S.devices={[devId()]:{first:new Date().toISOString(),who:'The owner (passphrase)',ua:uaShort()}};fails(0)}
    renderRoles();if(syncOn())setTimeout(()=>{dirty?syncPush():syncTick()},300);
   }catch(x){err.textContent='Could not open the workspace: '+(x.message||x)}
  };
@@ -726,11 +789,13 @@ setInterval(()=>checkAlarm(true),30000);
 function navItems(){const n=[['desk','My desk']];
  if(can('viewPlans'))n.push(['plans',ses.role==='supplier'?'Delivery plan':'Delivery plans']);
  if(can('viewGate'))n.push(['gate','Gate log']);
- n.push(['register','Deliveries'],['map','Live map']);
+ if(can('viewContracts'))n.push(['contracts','Contracts']);
+ if(ses.portalMode){n.push(['settings','Settings']);return n}
+ n.push(['register','Deliveries']);if(can('viewMap')||ses.admin)n.push(['map','Live map']);
  if(can('importOrders'))n.push(['import','SAP import']);
- if(can('viewSuppliers'))n.push(['suppliers','Accuracy']);n.push(['more','More'],['settings','Settings']);if(ses.admin)n.unshift(['admin','Admin tools']);return n}
+ if(can('viewSuppliers'))n.push(['suppliers','Accuracy']);n.push(['more',ses.admin?'Export, log, security':can('viewAudit')?'Export and log':'Export'],['settings','Settings']);if(ses.admin)n.unshift(['admin','Admin tools']);return n}
 let lastView='';
-const viewHtml=al=>({desk:vDesk,plans:vPlans,gate:vGate,import:vImport,map:vMap,register:vRegister,suppliers:vSuppliers,more:vMore,settings:vSettings,admin:vAdmin}[ui.view])(al);
+const viewHtml=al=>({desk:vDesk,plans:vPlans,gate:vGate,import:vImport,map:vMap,register:vRegister,suppliers:vSuppliers,contracts:vContracts,more:vMore,settings:vSettings,admin:vAdmin}[ui.view])(al);
 const LIVE=['register','plans','gate']; // pages that filter themselves as you type
 const searchBar=()=>`<div class="gsearch"><span class="gico">${ic('search',20)}</span><input id="q" type="search" autocomplete="off" placeholder="Search PO, material, supplier, truck, batch" aria-label="Search everything" value="${esc(ui.q)}"><button class="gx" data-act="gclear" aria-label="Clear search" ${ui.q?'':'hidden'}>×</button><div id="gres" hidden></div></div>`;
 function remember(){const q=ui.q.trim();if(q.length<2)return;S.recent=S.recent||{};const a=(S.recent[ses.role]||[]).filter(x=>x.toLowerCase()!==q.toLowerCase());a.unshift(q);S.recent[ses.role]=a.slice(0,6);save()}
@@ -743,11 +808,12 @@ function gres(show){const el=$('#gres');if(!el)return;const q=ui.q.trim(),rec=((
   if(!h)h='<small>Nothing matches. Try a PO number, a material or a supplier name.</small>'}
  el.innerHTML=h;el.hidden=!(show&&h)}
 function render(){
+ if(S&&!ses.portalMode&&(ses.admin||!ses.user)){const n=unseenAccess();if(alertN>=0&&n>alertN){setTimeout(()=>{toast('Security alert: '+S.access[0].text);beep()},50)}alertN=n}
  if(!navItems().some(n=>n[0]===ui.view))ui.view=ses.admin?'admin':'desk';
  const al=insights();
  $('#root').innerHTML=`<div class="app"><aside class="side"><div class="brand">${LOGO(34)}<b>SupplyGate</b></div>
- <nav class="nav" aria-label="Main">${navItems().map(([k,t])=>`<button data-act="nav" data-view="${k}" ${ui.view===k?'aria-current="page"':''}>${ic(k)}<span>${t}</span>${k==='desk'&&al.length?`<span class="badge">${al.length}</span>`:''}</button>`).join('')}</nav>
- <div class="who">${syncOn()?`<span id="syncchip" class="chip ${syncState==='ok'?'c-ok':'c-warn'}">${SYNCTXT[syncState==='off'?'busy':syncState]}</span>`:''}<div>${ses.admin?'<span class="chip c-info">Admin</span><br>':''}${ses.user?'<b>'+esc(me().name)+'</b><br>':''}<${ses.user?'span':'b'}>${ROLES[ses.role].label}</${ses.user?'span':'b'}>${ses.role==='supplier'?'<br>'+esc(ses.supplier):''}</div><div style="display:flex;gap:8px">${ses.user?`<button class="btn sm" data-act="myPass" aria-label="Change my password">${ic('admin',16)}<span>Password</span></button>`:`<button class="btn sm" data-act="switch" aria-label="Switch department">${ic('swap',16)}<span>Switch</span></button>`}<button class="btn sm" data-act="lock" aria-label="Lock">${ic('lock',16)}</button></div></div></aside>
+ <nav class="nav" aria-label="Main">${navItems().map(([k,t])=>`<button data-act="nav" data-view="${k}" ${ui.view===k?'aria-current="page"':''}>${ic(k==='contracts'?'handshake':k)}<span>${t}</span>${k==='desk'&&al.length?`<span class="badge">${al.length}</span>`:''}</button>`).join('')}</nav>
+ <div class="who">${syncOn()?`<span id="syncchip" class="chip ${syncState==='ok'?'c-ok':'c-warn'}">${SYNCTXT[syncState==='off'?'busy':syncState]}</span>`:''}<div>${ses.admin?'<span class="chip c-info">Admin</span><br>':''}${ses.user?'<b>'+esc(me().name)+'</b><br>':''}<${ses.user?'span':'b'}>${ROLES[ses.role].label}</${ses.user?'span':'b'}>${ses.role==='supplier'?'<br>'+esc(ses.supplier):''}</div><div style="display:${ses.portalMode?'none':'flex'};gap:8px">${ses.user?`<button class="btn sm" data-act="myPass" aria-label="Change my password">${ic('admin',16)}<span>Password</span></button>`:`<button class="btn sm" data-act="switch" aria-label="Switch department">${ic('swap',16)}<span>Switch</span></button>`}<button class="btn sm" data-act="lock" aria-label="Lock">${ic('lock',16)}</button></div></div></aside>
  <main class="main${ui.view!==lastView?' enter':''}" id="main"></main></div>`;lastView=ui.view;
  const m=$('#main');
  m.innerHTML='<div id="alarm">'+alarmHtml()+'</div>'+(storageOk?'':'<div class="banner">This browser is blocking storage, so changes last only until you close the page.</div>')+(S.sample?`<div class="banner">Sample data is loaded so you can explore. ${can('manage')?'<button class="rowbtn" data-act="clearSample">Remove sample data</button>':''}</div>`:'')+searchBar()+'<div id="vbody">'+viewHtml(al)+'</div>';
@@ -755,9 +821,9 @@ function render(){
  if(m.classList.contains('enter')&&!matchMedia('(prefers-reduced-motion:reduce)').matches)m.querySelectorAll('.kpi b.num,.flow b.num').forEach(el=>{const txt=el.textContent,n=parseInt(txt,10);if(!(n>0)||String(n)!==txt.replace('%',''))return;const t0=performance.now(),suf=txt.endsWith('%')?'%':'';const step=t=>{const p=Math.min(1,(t-t0)/700),e=1-Math.pow(1-p,3);el.textContent=Math.round(n*e)+suf;if(p<1&&el.isConnected)requestAnimationFrame(step)};requestAnimationFrame(step)});
  checkAlarm(false);
 }
-function vMore(){const sub=h=>h.replace('<h1>','<h2 style="font-size:20px">').replace('</h1>','</h2>');return head('More','Export, activity log and security.')+sub(vExport())+(can('viewAudit')?sub(vAudit()):'')+sub(vSecurity())}
+function vMore(){const sub=h=>h.replace('<h1>','<h2 style="font-size:20px">').replace('</h1>','</h2>');return head(ses.admin?'Export, log, security':can('viewAudit')?'Export and log':'Export','')+sub(vExport())+(can('viewAudit')?sub(vAudit()):'')+(ses.admin?sub(vSecurity()):'')}
 function head(t,sub,actions){return `<div class="head"><div><h1>${t}</h1><p>${sub}</p></div><div class="tools">${actions||''}</div></div>`}
-function newButtons(){return (can('createPO')?`<button class="btn pri" data-act="newPO">${ic('doc',18)}New PO</button>`:'')+(can('createRequest')?`<button class="btn" data-act="newReq">${ic('flag',18)}Material request</button>`:'')}
+function newButtons(){return (can('createRequest')?`<button class="btn pri" data-act="newReq">${ic('flag',18)}New PR</button>`:'')+(can('callOff')?`<button class="btn" data-act="nav" data-view="contracts">${ic('doc',18)}PO from contract</button>`:'')+(can('contract')?`<button class="btn pri" data-act="newContract">${ic('handshake',18)}New contract</button>`:'')}
 const planState=r=>{const st=stage(r);return st==='toplan'?['Needs plan','c-warn']:st!=='ordered'?['Shipped','c-info']:r.planChanged||!r.notified?['Not sent to supplier','c-warn']:!r.confirmed?['Awaiting confirmation','c-info']:['Confirmed by supplier','c-ok']};
 function vSettings(){const seg=(k,opts)=>`<div class="seg" role="group">${opts.map(([v,l])=>`<button data-act="setPref" data-k="${k}" data-v="${v}" aria-pressed="${PREF[k]===v}">${l}</button>`).join('')}</div>`;
  const row=(icn,title,desc,ctrl,pv)=>`<div class="setrow"><div><h3>${ic(icn,20)}<span>${title}</span></h3><p>${desc}</p>${ctrl}</div>${pv}</div>`;
@@ -793,9 +859,14 @@ function vAdmin(){if(!ses.admin)return'';const u=S.rules||{},opt=(k,vals,cur,uni
  <section class="card panel"><h2>Data</h2>${tool('backup','import','Download encrypted backup','The whole workspace, still locked with the passphrase.')}
  <div class="alert"><span class="kico" style="margin:0;flex-shrink:0">${ic('archive')}</span><div><b>Restore from a backup file</b><p>Replaces everything on this device with the backup, then locks.</p></div><label class="btn sm" for="admFile" style="position:relative">Choose file<input id="admFile" type="file" accept=".sgvault,.json,.txt" style="position:absolute;opacity:0;width:1px;height:1px"></label></div>
  ${tool('fresh','flag','Delete sample data and start fresh','Removes every delivery, supplier, added site and log entry. Keeps people, sign-ins, settings and team sync.','danger')}${tool('sample','box','Load sample data','Replaces all deliveries, suppliers and sites with the demo set.','danger')}${tool('emptyArchive','archive','Empty the archive',`Deletes the ${S.records.filter(archived).length} archived deliveries for good.`,'danger')}${tool('wipe','alert','Delete all deliveries','Keeps suppliers, sites and settings.','danger')}</section>
+ <section class="card panel"><div class="suphead"><h2>Access alerts</h2>${unseenAccess()?`<button class="btn sm" data-act="accessSeen">Mark all as reviewed</button>`:''}</div>
+ ${(S.access||[]).length?S.access.slice(0,8).map(x=>`<div class="alert"><div><b>${fmt(x.t.slice(0,10))} ${t12(hm24(new Date(x.t)))}</b><p>${esc(x.text)}</p></div><span class="chip ${x.seen?'c-neutral':'c-crit'}" style="margin-left:auto;flex-shrink:0">${x.seen?'Reviewed':'New'}</span></div>`).join(''):`<p class="muted" style="margin:0">Nothing unusual. ${plural(Object.keys(S.devices||{}).length,'device')} have opened this workspace. You are alerted when a new device signs in, after repeated wrong passwords, and when a supplier link is opened on a second device.</p>`}</section>
  <section class="card panel"><div class="suphead"><h2>People and sign-ins</h2><button class="btn pri sm" data-act="userAdd">Add person</button></div>
  <p class="muted" style="margin:0">Each person signs in with their own user name and password and only sees their department. They do not need the workspace passphrase.</p>
  ${(S.users||[]).length?`<div class="tablewrap"><table><thead><tr><th>User name</th><th>Department</th><th>Password</th><th></th></tr></thead><tbody>${S.users.map(u=>`<tr><td><b>${esc(u.name)}</b></td><td>${ROLES[u.role].label}${u.supplier?' · '+esc(u.supplier):''}</td><td>${(ses.slots||{})[u.id]?'<span class="chip c-ok">Set</span>':'<span class="chip c-warn">Needs a new password</span>'}</td><td style="text-align:end;white-space:nowrap"><button class="btn sm" data-act="userEdit" data-id="${esc(u.id)}">Edit</button> <button class="btn sm danger" data-act="userDel" data-id="${esc(u.id)}">Remove</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="muted" style="margin:0">No one added yet.</p>'}</section>
+ <section class="card panel"><div class="suphead"><h2>Supplier portals</h2></div>
+ <p class="muted" style="margin:0">Each supplier gets a private link. It opens only that supplier's own deliveries. Their device never receives the workspace key, so nothing else can be read from it.</p>
+ ${!syncOn()?'<p class="muted" style="margin:0">Turn on team sync to use supplier portals.</p>':S.suppliers.length?`<div class="tablewrap"><table><thead><tr><th>Supplier</th><th>Portal</th><th>Last opened</th><th></th></tr></thead><tbody>${S.suppliers.map(n=>{const p=S.portal[n],d=p&&p.devs?Object.keys(p.devs).length:0;return `<tr><td><b>${esc(n)}</b></td><td>${p?`<span class="chip c-ok">Link active</span>`:'<span class="chip c-neutral">No link</span>'}</td><td>${p&&p.last?fmt(p.last.slice(0,10))+' · '+plural(d,'device'):'Not yet'}</td><td style="text-align:end;white-space:nowrap">${p?`<button class="btn sm pri" data-act="portalCopy" data-s="${esc(n)}">Copy link</button> <button class="btn sm" data-act="portalReset" data-s="${esc(n)}">New link</button> <button class="btn sm danger" data-act="portalReset" data-off="1" data-s="${esc(n)}">Turn off</button>`:`<button class="btn sm" data-act="portalMake" data-s="${esc(n)}">Create link</button>`}</td></tr>`}).join('')}</tbody></table></div>`:'<p class="muted" style="margin:0">No suppliers yet.</p>'}</section>
  <section class="card panel"><div class="suphead"><h2>Team sync</h2><span class="chip ${syncOn()?(syncState==='ok'?'c-ok':'c-warn'):'c-neutral'}">${syncOn()?SYNCTXT[syncState==='off'?'busy':syncState]:'Off'}</span></div>
  ${syncOn()?`<p class="muted" style="margin:0">Every device that joins with this code and the team passphrase shares the same data. Supabase stores it encrypted and cannot read it.</p><div class="fld"><label for="teamCode">Team code to send to colleagues</label><textarea id="teamCode" readonly style="min-height:96px;font-family:monospace;font-size:12px">${esc(teamCode())}</textarea></div><div class="tools"><button class="btn pri" data-act="copyCode">Copy team code</button><button class="btn" data-act="syncNow">Sync now</button><button class="btn danger" data-act="syncOff">Turn off on this device</button></div>`
  :`<p class="muted" style="margin:0">Share this workspace live between devices through a free Supabase project. Follow the setup guide first, then paste the two values here.</p><div class="grid2"><div class="fld"><label for="syU">Supabase project URL</label><input id="syU" placeholder="https://xxxx.supabase.co" autocomplete="off"></div><div class="fld"><label for="syK">Publishable key</label><input id="syK" placeholder="sb_publishable_…" autocomplete="off"></div></div><div class="tools"><button class="btn pri" data-act="syncOnBtn">Turn on team sync</button></div>`}</section>
@@ -808,7 +879,7 @@ function adminTool(k){if(!ses.admin)return;
  if(k==='fresh'){form('Delete sample data and start fresh',`This deletes ${plural(S.records.length,'delivery')}, ${plural(S.suppliers.length,'supplier')} and the activity log for good, on every synced device. People and their sign-ins, settings and team sync stay.`,[{id:'ap',label:'Admin password',type:'password',value:''},{id:'c',label:'Type DELETE to confirm',value:''}],'Delete and start fresh',(v,c)=>{
    if(c){const e={};if(!v.ap)e.ap='Type the admin password.';if(v.c!=='DELETE')e.c='Type DELETE in capitals.';return e}
    sha('supplygate-admin:'+v.ap).then(async h=>{if(h!==(S.adminHash||ADMIN_HASH)){toast('Wrong admin password. Nothing was deleted.');return}
-    const n=S.records.length,ru=S.rules,ah=S.adminHash,us=(S.users||[]).filter(u=>u.role!=='supplier'),gone=(S.users||[]).filter(u=>u.role==='supplier');S=seed(false);S.rules=ru;S.adminHash=ah;S.users=us;gone.forEach(u=>delete ses.slots[u.id]);migrate();
+    const n=S.records.length,keep={rules:S.rules,adminHash:S.adminHash,users:S.users,devices:S.devices,access:S.access},old=S.portal||{};S=seed(false);Object.assign(S,keep);migrate();for(const p of Object.values(old))portalOff(p.s);
     log(null,`Admin deleted all data and started fresh (${plural(n,'delivery')} removed)`);await save();ui.q='';render();toast('Clean workspace. Import your SAP orders or enter the first PO.')})});return}
  if(k==='emptyArchive')conf('Empty the archive','Archived deliveries are deleted for good. Supplier grades will lose that history.','DELETE',()=>{const n=S.records.filter(archived).length;S.records=S.records.filter(r=>!archived(r));log(null,`Admin emptied the archive: ${plural(n,'delivery')} deleted`);toast('Archive emptied.')});
  if(k==='wipe')conf('Delete all deliveries','Every delivery, open or archived, is deleted for good.','DELETE',()=>{const n=S.records.length;S.records=[];S.sample=false;log(null,`Admin deleted all ${n} deliveries`);toast('All deliveries deleted.')});
@@ -912,8 +983,9 @@ function vSecurity(){
  ${row('Activity log',`${plural(S.audit.length,'entry')} recorded with person, department and time.${last?` Latest: ${esc(last.text)} (${esc(last.who)}).`:''}`,1)}
  ${row('Connection',secure?`Opened over a secure link (${esc(location.host)}).`:'Opened from a file or an insecure link. Use the https address of the app.',secure?1:0,secure?'Secure':'Not secure')}
  </section><section class="card panel"><h2>Limits to know</h2>
- ${row('Department rules are checked on the device','Planning enters POs and owns the plan, Procurement owns suppliers and escalations, Quality and Warehouse own their decisions. The app enforces this, but every signed-in device holds the key to the whole workspace, so a technical person could read other departments.',0,'Device only')}
- ${sup?row('Supplier sign-ins',`${plural(sup,'supplier sign-in')} exist. The app shows each supplier only its own orders, but its device still holds the key to the whole workspace.`,0,'Risk'):''}
+ ${row('Department rules are checked on the device','Planning raises PRs, creates POs from contracts and owns the plan. Procurement converts PRs to POs, issues contracts and answers escalations. Quality and Warehouse own their decisions. The app enforces this for employees, but every employee device holds the key to the whole workspace, so a technical employee could read other departments. Suppliers are fully separated.',0,'Device only')}
+ ${row('Supplier portals',Object.keys(S.portal||{}).length?`${plural(Object.keys(S.portal).length,'supplier')} have a private portal link. Each link can decrypt only that supplier's own deliveries. Their devices never receive the workspace key.`:'No supplier has a portal link yet. Create them in Admin tools.',Object.keys(S.portal||{}).length?1:2,Object.keys(S.portal||{}).length?'Isolated':'None yet')}
+ ${row('Access alerts',unseenAccess()?`${plural(unseenAccess(),'alert')} not reviewed yet. Latest: ${esc(S.access[0].text)}`:`No open alerts. ${plural(Object.keys(S.devices||{}).length,'device')} have opened this workspace.`,unseenAccess()?0:1,unseenAccess()?'Review':'Clear')}
  ${row('2-step verification','Not available. Sign-in is user name and password only.',2,'Not available')}
  ${row('Truck positions','Estimated from dispatch time, real road distance and truck speed. Not GPS.',2,'Estimate')}
  </section><div class="tools"><button class="btn" data-act="lock">Lock now</button></div>`;
@@ -1030,6 +1102,7 @@ function vImport(){
 const LAND=[[28.4,28.9],[28.4,31.04],[28.95,30.84],[29.4,30.88],[29.6,30.98],[29.88,31.2],[30.07,31.32],[30.2,31.3],[30.37,31.46],[30.7,31.55],[31.1,31.6],[31.5,31.55],[31.84,31.52],[32.0,31.38],[32.3,31.27],[32.7,31.1],[33.2,31.1],[33.2,28.9],[33.1,28.9],[32.85,29.3],[32.68,29.7],[32.58,29.97],[32.52,29.95],[32.36,29.6],[32.6,29.2],[32.75,28.9]];
 const WATER=[[[31.2,28.9],[31.22,29.5],[31.24,30.05],[31.1,30.18],[30.95,30.45],[30.8,30.8],[30.5,31.1],[30.37,31.46]],[[31.1,30.18],[31.2,30.5],[31.3,30.9],[31.5,31.2],[31.84,31.52]],[[32.3,31.27],[32.3,30.6],[32.55,29.97]]];
 let mapCtx=null;
+const inYard=r=>!!(r.po&&r.gate&&!r.exit&&!((r.receipt||stage(r)==='rejected')&&String(r.gate.date||r.gate.at||'').slice(0,10)<today())); // a truck that finished on an earlier day has left, even if nobody logged the exit
 const short=(s,n)=>s.length>n?s.slice(0,n-1).trimEnd()+'…':s;
 function mapTrips(){return visible().filter(r=>['submitted','transit'].includes(stage(r))).map(r=>({r,t:trip(r),st:stage(r)}))}
 const PLACES={'Wadi El Natrun':[30.33,30.42,'wadielnatrun','wadinatrun','وادي النطرون'],'Damanhur':[30.47,31.04,'damanhur','damanhour','دمنهور'],'Kafr El Dawar':[30.13,31.13,'kafreldawar','kafreldawwar','كفر الدوار'],'Rosetta':[30.42,31.4,'rosetta','rashid','رشيد'],'Kafr El Sheikh':[30.94,31.11,'kafrelsheikh','kafrelshaikh','كفر الشيخ'],'Zagazig':[31.5,30.59,'zagazig','الزقازيق'],'Banha':[31.18,30.46,'banha','benha','بنها'],'Shibin El Kom':[31.01,30.55,'shibinelkom','shebinelkom','شبين الكوم'],'Belbeis':[31.56,30.42,'belbeis','bilbeis','بلبيس'],'Suez':[32.55,29.97,'suez','السويس'],'Giza':[31.21,30.01,'giza','الجيزة'],'Helwan':[31.33,29.85,'helwan','حلوان'],'Fayoum':[30.84,29.31,'fayoum','faiyum','fayum','الفيوم'],'Beni Suef':[31.1,29.07,'benisuef','banisuef','بني سويف'],'New Cairo':[31.47,30.03,'newcairo','fifthsettlement','5thsettlement','tagamoa','القاهرة الجديدة'],'Nasr City':[31.34,30.06,'nasrcity','مدينة نصر'],'Maadi':[31.26,29.96,'maadi','المعادي'],'Shubra El Kheima':[31.24,30.13,'shubraelkheima','shoubraelkheima','شبرا الخيمة'],'Qalyub':[31.21,30.18,'qalyub','qaliub','قليوب'],'Abu Rawash':[31.07,30.05,'aburawash','abourawash','أبو رواش'],'Sheikh Zayed':[30.98,30.04,'sheikhzayed','الشيخ زايد'],'Amreya':[29.8,31.01,'amreya','amriya','ameriya','العامرية'],'El Alamein':[28.95,30.83,'alamein','العلمين'],'Abu Qir':[30.07,31.32,'abuqir','aboukir','أبو قير'],'El Mahalla':[31.17,30.97,'mahalla','المحلة'],'Mit Ghamr':[31.26,30.72,'mitghamr','ميت غمر'],'New Damietta':[31.7,31.44,'newdamietta','دمياط الجديدة'],'Edku':[30.3,31.31,'edku','idku','إدكو'],'Itay El Barud':[30.67,30.88,'itayelbarud','etayelbaroud','إيتاي البارود'],'Kom Hamada':[30.7,30.76,'komhamada','كوم حمادة'],'15th of May City':[31.38,29.85,'15thofmay','15may','١٥ مايو'],'Ataqa':[32.47,29.93,'ataqa','عتاقة'],'Fayed':[32.31,30.33,'fayed','فايد'],'Qantara':[32.31,30.85,'qantara','القنطرة'],'El Khatatba':[30.82,30.35,'khatatba','الخطاطبة'],'Nubaria':[30.07,30.67,'nubaria','nubariya','nobaria','النوبارية'],'Alexandria':[29.92,31.2,'alexandria','alex','الإسكندرية','الاسكندرية'],'Port Said':[32.3,31.26,'portsaid','بورسعيد'],'Damietta':[31.81,31.42,'damietta','domyat','dumyat','دمياط'],'Ain Sokhna':[32.35,29.6,'sokhna','السخنة'],'Mansoura':[31.38,31.04,'mansoura','mansura','المنصورة'],'Ismailia':[32.27,30.6,'ismailia','الإسماعيلية','الاسماعيلية'],'Tanta':[31.0,30.79,'tanta','طنطا'],'Cairo':[31.24,30.05,'cairo','القاهرة']};
@@ -1054,15 +1127,16 @@ function siteForm(site,lon,lat){const tapped=lon!==undefined;
  if(!site&&!tapped)$('#frm .tools').insertAdjacentHTML('beforeend','<button class="btn" type="button" data-act="tapSite">'+ic('pin',18)+'Tap the map instead</button>')}
 function geoHint(){const h=$('#geoHint'),a=$('#f_address');if(!h||!a)return;const g=geocode(a.value);h.innerHTML=g?ic('pin',16)+' Will be placed at <b>'+esc(g.name)+'</b> (approximate, by city or zone).':a.value.trim().length>3?'No city or zone recognised yet. Keep typing, for example “… Sadat City”.':''}
 function vMap(){const all=mapTrips(),ts=all.filter(x=>x.t),miss=[...new Set(all.filter(x=>!x.t).map(x=>x.r.supplier))],pln=ses.role==='planning';
- const road=ts.filter(x=>x.st==='transit'&&!x.t.overdue).length,wait=ts.filter(x=>x.st==='submitted').length,od=ts.filter(x=>x.t.overdue).length;
+ const atGate=visible().filter(inYard).length,road=ts.filter(x=>x.st==='transit'&&!x.t.overdue).length,wait=ts.filter(x=>x.st==='submitted').length,od=ts.filter(x=>x.t.overdue).length;
  const siteTile=(x,i)=>{const n=S.records.filter(r=>isOpen(r)&&r.po&&siteOf(r)===x).length,tel=(x.phone||'').replace(/[^0-9+]/g,'');
   return `<div class="tile" style="cursor:default"><div class="dateblk timeblk"><b class="num">${n}</b><small>open</small></div><div class="tbody"><b>${esc(x.name)}</b><span class="muted">${esc(x.kind||'Site')}${x.address?' · '+esc(x.address):''}</span>${x.contact||x.phone?`<span class="muted">${esc(x.contact||'')}${x.contact&&tel?' · ':''}${tel?`<a href="tel:${tel}">${esc(x.phone)}</a>`:''}</span>`:''}<span class="muted">${esc(x.hours||'')}</span>
   ${!i?'<span class="chip c-neutral">Default site, locked</span>':canSites()?`<span class="tools"><button class="btn sm" data-act="editSite" data-i="${i}">Edit</button><button class="btn sm" data-act="delSite" data-i="${i}">Remove</button></span>`:''}</div></div>`};
  return head('Live map','Trucks on Egypt’s main roads to your sites. Positions are estimated from dispatch time and road distance, not GPS.',canSites()?`<button class="btn pri" data-act="addSite">${ic('pin',18)}Add storage location</button>`:'')+
  `<div class="card" style="padding:1px"><div class="map3d" id="map3d"><canvas id="mapc" role="img" aria-label="3D map of northern Egypt with ${ts.length} inbound trucks"></canvas><div id="maplabels"></div>
- <div class="hud"><span>${road} on the road</span><span>${wait} waiting to leave</span><span id="mapod" class="${od?'warn':''}">${od?'Warning: '+plural(od,'truck')+' past the arrival window':'0 overdue'}</span><span id="maphint">Drag to turn, tap a truck</span></div>
+ <div class="hud"><span>${road} on the road</span><span>${atGate} inside a site</span><span>${wait} waiting to leave</span><span id="mapod" class="${od?'warn':''}">${od?'Warning: '+plural(od,'truck')+' past the arrival window':'0 overdue'}</span><span id="maphint">Drag to turn, tap a truck</span></div>
  <div id="mapinfo" class="mapinfo" hidden></div>
- <div class="zoom"><button data-act="mz" data-d="-1" aria-label="Zoom in">+</button><button data-act="mz" data-d="1" aria-label="Zoom out">−</button><button data-act="mr">Reset</button></div></div></div>
+ <div class="zoom"><button data-act="mz" data-d="-1" aria-label="Zoom in">+</button><button data-act="mz" data-d="1" aria-label="Zoom out">−</button><button data-act="mr">Reset</button></div></div>
+ <div class="maplegend"><span><b>Trailer colour and truck size = load</b></span><span><i style="background:#7fd0ff"></i>Small load, under 5 t</span><span><i style="background:#ffc24d"></i>Half truck, 5 to 15 t</span><span><i style="background:#4656d8"></i>Full truck, over 15 t</span><span><b>Ring and cab = status</b></span><span><i style="background:#1fa97f"></i>On time</span><span><i style="background:#f09a00"></i>At risk or waiting for QC</span><span><i style="background:#2d7ff9"></i>Unloading</span><span><i style="background:#e5392b"></i>Overdue or rejected</span></div></div>
  ${miss.length&&ses.role!=='supplier'?`<div class="banner">${esc(miss.join(', '))} ${miss.length>1?'have':'has'} no location yet, so ${miss.length>1?'their trucks are':'its trucks are'} not on the map. Procurement sets it on the Accuracy page.</div>`:''}
  <section class="card panel"><h2>Inbound trucks</h2>${ts.length?ts.map(x=>tripCard(x.r,x.t)).join(''):'<p class="muted" style="margin:0">No shipments are on the way. Trucks appear here as soon as a supplier submits a shipment.</p>'}</section>
  <section class="card panel"><div class="pohead"><span class="kico">${ic('factory')}</span><div><h2>Delivery sites</h2><span class="muted" style="font-size:13px">Where trucks deliver. Warehouse and Planning add storage locations by address or by tapping the map.</span></div></div><div class="tiles">${S.sites.map(siteTile).join('')}</div></section>`;
@@ -1081,7 +1155,13 @@ function landTexture(){const M=window.SG_MAP,W=2048,H=1280,c=document.createElem
  poly([[31.22,30.0],[30.72,30.5],[30.2,31.0],[30.1,31.25],[30.37,31.46],[31.1,31.6],[31.84,31.52],[32.22,31.25],[32.25,30.9],[31.9,30.5],[31.45,30.12]],'#6aa85f',22);
  for(let i=0;i<1700;i++){const lo=30.1+rnd()*2.1,la=30.1+rnd()*1.45;if(Math.abs(lo-31.15)>(la-29.95)*.78)continue;g.fillStyle=rnd()<.5?'rgba(64,128,68,.45)':'rgba(150,196,110,.4)';g.fillRect(X(lo),Y(la),5+rnd()*14,3+rnd()*9)}
  blob(32.0,31.3,.2,.1,'#5aa3d6',6);blob(30.9,31.5,.24,.05,'#5aa3d6',6);blob(29.92,31.12,.09,.05,'#5aa3d6',4);blob(30.62,29.47,.2,.05,'#5aa3d6',4);
- if(M){M.lakes.forEach(l=>poly(l,'#5aa3d6',3));M.urban.forEach(u=>poly(u,'rgba(186,178,168,.92)',5));M.rivers.forEach(r=>line(r,7,'#5aa3d6'))}
+ // reclaimed farmland west of the Delta (the Nubaria area) and along the desert road
+ for(let i=0;i<420;i++){const lo=29.95+rnd()*.95,la=30.35+rnd()*.62;if(la>31.0-(30.9-lo)*.25)continue;g.fillStyle=rnd()<.55?'rgba(98,160,92,.5)':'rgba(170,200,120,.42)';if(rnd()<.35){g.beginPath();g.arc(X(lo),Y(la),4+rnd()*5,0,7);g.fill()}else g.fillRect(X(lo),Y(la),6+rnd()*12,4+rnd()*8)}
+ // field parcels inside the Delta
+ g.lineWidth=1;for(let i=0;i<2600;i++){const lo=30.1+rnd()*2.1,la=30.1+rnd()*1.45;if(Math.abs(lo-31.15)>(la-29.95)*.76)continue;const w=7+rnd()*16,h=5+rnd()*10;g.fillStyle=['rgba(52,118,60,.38)','rgba(126,180,96,.36)','rgba(196,206,128,.3)','rgba(84,150,78,.36)'][i%4];g.fillRect(X(lo),Y(la),w,h);g.strokeStyle='rgba(40,86,46,.25)';g.strokeRect(X(lo),Y(la),w,h)}
+ // desert relief: long soft dune lines and rocky shading
+ for(let i=0;i<900;i++){const x=rnd()*W,y=rnd()*H,l=30+rnd()*120,a=-.5+rnd()*.35;g.strokeStyle=`rgba(${i%2?'255,244,214':'128,98,54'},${.05+rnd()*.07})`;g.lineWidth=1+rnd()*2.2;g.beginPath();g.moveTo(x,y);g.quadraticCurveTo(x+l*.5,y+a*l*.5-8,x+l,y+a*l);g.stroke()}
+ if(M){M.land.forEach(l=>line(l,9,'rgba(250,238,200,.55)'));M.lakes.forEach(l=>{poly(l,'#5aa3d6',3);line(l,3,'rgba(236,246,250,.5)')});M.urban.forEach(u=>{poly(u,'rgba(190,182,172,.95)',6);line(u,2,'rgba(120,112,104,.5)')});M.rivers.forEach(r=>{line(r,11,'rgba(60,120,70,.45)');line(r,6,'#4f9bd0')})}
  const t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;return t}
 function initMap(){
  if(mapCtx){mapCtx.dead=true;try{mapCtx.renderer.dispose();mapCtx.renderer.forceContextLoss()}catch(e){}mapCtx=null}
@@ -1093,34 +1173,59 @@ function initMap(){
  const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
  const K=4,LON0=30.8,LAT0=30.35,TOP=.21,SX=.862*K;const P=(lon,lat,y)=>new THREE.Vector3((lon-LON0)*SX,y===undefined?TOP:y,-(lat-LAT0)*K);
  box.style.background='linear-gradient(#8cc2ea,#d3e8f6 60%,#ecf4fa)';
- const scene=new THREE.Scene();scene.fog=new THREE.Fog(0xd3e8f6,22,52);
+ const scene=new THREE.Scene();scene.fog=new THREE.Fog(0xdfe9ee,17,40);
  const cam=new THREE.PerspectiveCamera(36,1,.05,140);
  scene.add(new THREE.HemisphereLight(0xffffff,0x8a7a58,.8));
  const sun=new THREE.DirectionalLight(0xfff1d6,1.3);sun.position.set(4.6,11,6);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-11,right:11,top:9,bottom:-9,near:.5,far:40});sun.shadow.bias=-.0006;scene.add(sun);
  const nz=document.createElement('canvas');nz.width=nz.height=128;const ng=nz.getContext('2d');for(let i=0;i<900;i++){ng.fillStyle=`rgba(255,255,255,${Math.random()*.25})`;ng.beginPath();ng.ellipse(Math.random()*128,Math.random()*128,2+Math.random()*9,1+Math.random()*2,0,0,7);ng.fill()}
  const wave=new THREE.CanvasTexture(nz);wave.wrapS=wave.wrapT=THREE.RepeatWrapping;wave.repeat.set(36,36);
  const sea=new THREE.Mesh(new THREE.PlaneGeometry(90,90),new THREE.MeshStandardMaterial({color:0x3587bd,roughness:.22,metalness:.3,bumpMap:wave,bumpScale:.025}));sea.rotation.x=-Math.PI/2;sea.receiveShadow=true;scene.add(sea);
+ const sand=new THREE.MeshStandardMaterial({color:0xd6c491,roughness:1}),slab=(lo0,lo1,la0,la1)=>{const a=P(lo0,la0),b=P(lo1,la1),m=new THREE.Mesh(new THREE.PlaneGeometry(Math.abs(b.x-a.x),Math.abs(b.z-a.z)),sand);m.rotation.x=-Math.PI/2;m.position.set((a.x+b.x)/2,TOP-.004,(a.z+b.z)/2);m.receiveShadow=true;scene.add(m)};
+ slab(14,46,16,28.9);slab(14,28.4,28.9,31.06);slab(33.2,46,28.9,31.02);
  const shapes=M.land.map(ring=>{const sh=new THREE.Shape();ring.slice(0,-1).forEach(([lo,la],i)=>{const x=(lo-LON0)*SX,y=(la-LAT0)*K;i?sh.lineTo(x,y):sh.moveTo(x,y)});return sh});
  const tex=landTexture(),x0=(28.4-LON0)*SX,x1=(33.2-LON0)*SX,y0=(28.9-LAT0)*K,y1=(31.9-LAT0)*K;tex.repeat.set(1/(x1-x0),1/(y1-y0));tex.offset.set(-x0/(x1-x0),-y0/(y1-y0));tex.anisotropy=renderer.capabilities.getMaxAnisotropy();
  const land=new THREE.Mesh(new THREE.ExtrudeGeometry(shapes,{depth:.16,bevelEnabled:true,bevelSize:.03,bevelThickness:.04,bevelSegments:2}),[new THREE.MeshStandardMaterial({map:tex,roughness:.95}),new THREE.MeshStandardMaterial({color:0xb8a06c,roughness:1})]);land.rotation.x=-Math.PI/2;land.receiveShadow=true;scene.add(land);
  const ribbon=(lines,w,y,color,op)=>{const pos=[],idx=[];for(const c of lines)for(let i=1;i<c.length;i++){const a=P(c[i-1][0],c[i-1][1]),b=P(c[i][0],c[i][1]),dx=b.x-a.x,dz=b.z-a.z,l=Math.hypot(dx,dz)||1,nx=-dz/l*w/2,nz=dx/l*w/2,n=pos.length/3;pos.push(a.x+nx,y,a.z+nz,a.x-nx,y,a.z-nz,b.x+nx,y,b.z+nz,b.x-nx,y,b.z-nz);idx.push(n,n+2,n+1,n+1,n+2,n+3)}
   const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color,transparent:op<1,opacity:op,side:THREE.DoubleSide,depthWrite:op>=1}));scene.add(m);return m};
  const major=M.roads.filter(r=>r[0]).map(r=>r[1]),minor=M.roads.filter(r=>!r[0]).map(r=>r[1]);
- ribbon(minor,.02,TOP+.002,0x8d949c,1);ribbon(minor,.011,TOP+.004,0xffffff,1);ribbon(major,.034,TOP+.006,0x4a5560,1);ribbon(major,.02,TOP+.008,0xf6d98a,1); // real main roads: highways in yellow, other main roads in white
+ // real main roads drawn as carriageways: 4 lanes with a median on highways, 2 lanes on other main roads
+ const laneTex=four=>{const c=document.createElement('canvas');c.width=64;c.height=256;const g=c.getContext('2d');g.fillStyle=four?'#3c444d':'#59616a';g.fillRect(0,0,64,256);g.fillStyle='#f4f6f8';g.fillRect(3,0,3,256);g.fillRect(58,0,3,256);
+   if(four){g.fillStyle='#f2c230';g.fillRect(29,0,2.4,256);g.fillRect(32.6,0,2.4,256);g.fillStyle='#f4f6f8';for(let y=0;y<256;y+=128){g.fillRect(16.5,y,2.2,70);g.fillRect(45.3,y,2.2,70)}}else{g.fillStyle='#f4f6f8';for(let y=0;y<256;y+=128)g.fillRect(31,y,2.2,70)}
+   const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.encoding=THREE.sRGBEncoding;t.anisotropy=renderer.capabilities.getMaxAnisotropy();return t};
+ const roadMesh=(lines,w,y,tex)=>{const pos=[],uv=[],idx=[];for(const c of lines){let run=0;const pts=c.map(q=>P(q[0],q[1]));for(let i=0;i<pts.length;i++){const a=pts[Math.max(0,i-1)],b=pts[Math.min(pts.length-1,i+1)],dx=b.x-a.x,dz=b.z-a.z,l=Math.hypot(dx,dz)||1,nx=-dz/l*w/2,nz=dx/l*w/2;if(i)run+=pts[i].distanceTo(pts[i-1]);const n=pos.length/3;pos.push(pts[i].x+nx,y,pts[i].z+nz,pts[i].x-nx,y,pts[i].z-nz);uv.push(0,run/(w*5),1,run/(w*5));if(i)idx.push(n-2,n,n-1,n-1,n,n+1)}}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide}));scene.add(m);return m};
+ const RW=.056;roadMesh(minor,.03,TOP+.003,laneTex(false));roadMesh(major,RW,TOP+.007,laneTex(true));
  const labels=[];const addLabel=(text,pos,cls,id)=>{const el=document.createElement(id?'button':'div');el.className='ml '+(cls||'');el.textContent=text;if(id){el.dataset.act='msel';el.dataset.id=id}lab.appendChild(el);const o={el,pos};labels.push(o);return o};
  const sites=S.sites.map(x=>({x,pos:P(x.lon,x.lat)})),rings=[];
  sites.forEach(st=>{const ring=new THREE.Mesh(new THREE.RingGeometry(.26,.295,48),new THREE.MeshBasicMaterial({color:0x2f9e7f,transparent:true,side:THREE.DoubleSide,depthWrite:false}));ring.rotation.x=-Math.PI/2;ring.position.copy(st.pos).y+=.02;scene.add(ring);rings.push(ring);addLabel(st.x.name,st.pos.clone().setY(TOP+.46),'fac')});
+ const loadOf=r=>{const q=+((r.shipment||{}).qty||r.qty)||0,kg=/^(t|ton|tons|tonne)$/i.test(r.unit)?q*1000:q;return /^(kg|l|t|ton|tons|tonne|litre|liter)$/i.test(r.unit)?(kg>=15000?2:kg>=5000?1:0):1},LOADS=[['Small load',0x7fd0ff,.82],['Half truck',0xffc24d,1],['Full truck',0x4656d8,1.22]];
  const items=mapTrips().filter(x=>x.t),trucks=[],used={},curves={};
  const COL={ok:0x1fa97f,wait:0x6f86a3,late:0xe5392b,risk:0xf09a00};
  items.forEach(({r,t,st})=>{const key=t.overdue?'late':st==='submitted'?'wait':(r.required&&r.shipment.eta>r.required)?'risk':'ok',ck=t.loc+'|'+t.site.id;let cu=curves[ck];
-  if(!cu){const path=routePts(t.loc,t.site);cu=curves[ck]={curve:new THREE.CatmullRomCurve3(path.map(p=>P(p[0],p[1],TOP+.014)),false,'centripetal'),n:0};cu.curve.arcLengthDivisions=800;cu.line=ribbon([path],.05,TOP+.011,COL[key],.92);
+  if(!cu){const path=routePts(t.loc,t.site);cu=curves[ck]={curve:new THREE.CatmullRomCurve3(path.map(p=>P(p[0],p[1],TOP+.014)),false,'centripetal'),n:0};cu.curve.arcLengthDivisions=800;cu.line=ribbon([path],.1,TOP+.005,COL[key],.5);
    if(!used[t.loc]){used[t.loc]=1;addLabel(t.loc,P(LOCS[t.loc][0],LOCS[t.loc][1],TOP+.3))}}
   const n=++cu.n,g=new THREE.Group();scene.add(g);
   const halo=new THREE.Mesh(new THREE.RingGeometry(.1,.132,32),new THREE.MeshBasicMaterial({color:COL[key],transparent:true,opacity:.95,side:THREE.DoubleSide,depthWrite:false}));halo.rotation.x=-Math.PI/2;halo.position.y=.012;g.add(halo);
   const shd=new THREE.Mesh(new THREE.CircleGeometry(.085,20),new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:.22,depthWrite:false}));shd.rotation.x=-Math.PI/2;shd.position.y=.008;g.add(shd);
   const warn=new THREE.Mesh(new THREE.ConeGeometry(.07,.17,4),new THREE.MeshBasicMaterial({color:0xe5392b}));warn.rotation.x=Math.PI;warn.visible=false;scene.add(warn);
   const wring=new THREE.Mesh(new THREE.RingGeometry(.14,.175,32),new THREE.MeshBasicMaterial({color:0xe5392b,transparent:true,side:THREE.DoubleSide,depthWrite:false}));wring.rotation.x=-Math.PI/2;wring.visible=false;scene.add(wring);
-  trucks.push({r,curve:cu.curve,g,halo,line:cu.line,warn,wring,key,lane:(n-1)*.04,od:false,lt:0,p:still?Math.min(t.p,.95):0,v:0,label:(()=>{const l=addLabel('',new THREE.Vector3(),'trk',r.id);l.el.innerHTML=`<b>${esc(short(r.material,18))}</b><br>${esc(short(r.supplier,16))} · <span class="st">${st==='submitted'?'leaves '+fmtT(t.start):'about '+fmtT(t.end)}</span>`;l.el.setAttribute('aria-label',`${r.material} from ${r.supplier}, PO ${r.po}. Show on map`);return l})()})});
+  trucks.push({r,curve:cu.curve,g,halo,line:cu.line,warn,wring,key,load:loadOf(r),lane:n%2?RW*.36:RW*.13,od:false,lt:0,p:still?Math.min(t.p,.95):0,v:0,label:(()=>{const l=addLabel('',new THREE.Vector3(),'trk',r.id);l.el.innerHTML=`<b>${esc(short(r.material,18))}</b> · ${fmtQ((r.shipment||{}).qty||r.qty,esc(r.unit))}<br>${esc(short(r.supplier,16))} · <span class="st">${st==='submitted'?'leaves '+fmtT(t.start):'about '+fmtT(t.end)}</span>`;l.el.setAttribute('aria-label',`${r.material} from ${r.supplier}, PO ${r.po}. Show on map`);return l})()})});
+ // trucks that are inside a site: parked in bays next to it, with what is happening to each one
+ const PST=r=>{const st=stage(r);return st==='rejected'||r.whReject&&!r.receipt?['Rejected, leaving',0xe5392b]:r.receipt?['Received, leaving',0x1fa97f]:r.unload?['Unloading',0x2d7ff9]:st==='accepted'?['Approved, waiting to unload',0x1fa97f]:['Waiting for QC',0xf09a00]},parked=[],bays={};
+ sites.forEach(st=>{const ap=new THREE.Mesh(new THREE.PlaneGeometry(.36,.34),new THREE.MeshBasicMaterial({color:0x444c55}));ap.rotation.x=-Math.PI/2;ap.position.copy(st.pos);ap.position.x+=.4;ap.position.z+=.2;ap.position.y=TOP+.004;ap.receiveShadow=true;scene.add(ap);
+  for(let i=0;i<=4;i++){const ln=new THREE.Mesh(new THREE.PlaneGeometry(.004,.3),new THREE.MeshBasicMaterial({color:0xf4f6f8}));ln.rotation.x=-Math.PI/2;ln.position.set(st.pos.x+.25+i*.075,TOP+.006,st.pos.z+.2);scene.add(ln)}});
+ visible().filter(inYard).forEach(r=>{const site=siteOf(r),st=sites.find(q=>q.x===site)||sites[0],n=bays[site.id]=(bays[site.id]||0)+1,i=n-1,[txt,col]=PST(r);if(i>7)return;
+  const g=new THREE.Group();g.position.set(st.pos.x+.2875+(i%4)*.075,TOP+.008,st.pos.z+.13+Math.floor(i/4)*.15);scene.add(g);
+  const pad=new THREE.Mesh(new THREE.PlaneGeometry(.066,.14),new THREE.MeshBasicMaterial({color:col,transparent:true,opacity:.85,depthWrite:false}));pad.rotation.x=-Math.PI/2;pad.position.y=.001;g.add(pad);
+  const l=addLabel('',g.position.clone().setY(TOP+.2+(i%2)*.09),'trk',r.id);l.el.innerHTML=`<b>${esc(short(r.material,18))}</b> · ${fmtQ((r.shipment||{}).qty||r.qty,esc(r.unit))}<br>${esc(short(r.supplier,16))} · <span class="st">${txt}</span>`;l.el.style.borderColor='#'+col.toString(16).padStart(6,'0');l.el.setAttribute('aria-label',`${r.material} from ${r.supplier}, at ${site.name}: ${txt}. Show on map`);
+  parked.push({r,g,pad,txt,col,site,parked:true,load:loadOf(r),pulse:txt==='Unloading'?5:txt==='Waiting for QC'?2:0})});
+ // light scenery: trees across the Delta and blocks in the built-up areas (two draw calls)
+ {let sd=11;const rnd=()=>(sd=(sd*16807)%2147483647)/2147483647,dm=new THREE.Object3D(),inPoly=(x,y,pg)=>{let c=false;for(let i=0,j=pg.length-1;i<pg.length;j=i++){const a=pg[i],b=pg[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])c=!c}return c};
+  const trees=new THREE.InstancedMesh(new THREE.ConeGeometry(.012,.034,5),new THREE.MeshStandardMaterial({color:0x3f8a4a,roughness:1}),520);let n=0;
+  while(n<520){const lo=29.95+rnd()*2.3,la=30.1+rnd()*1.4,delta=Math.abs(lo-31.15)<(la-29.95)*.74,west=lo<30.9&&la>30.35&&la<30.95&&lo>29.95;if(!delta&&!(west&&rnd()<.5))continue;dm.position.copy(P(lo,la,TOP+.017));dm.scale.setScalar(.6+rnd()*.9);dm.updateMatrix();trees.setMatrixAt(n++,dm.matrix)}scene.add(trees);
+  const blocks=new THREE.InstancedMesh(new THREE.BoxGeometry(.02,.02,.02),new THREE.MeshStandardMaterial({color:0xe9e3d8,roughness:.8}),420);let b=0,guard=0;
+  while(b<420&&guard++<20000){const u=M.urban[Math.floor(rnd()*M.urban.length)];if(!u||u.length<3)continue;let x0=99,x1=0,y0=99,y1=0;for(const q of u){x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0]);y0=Math.min(y0,q[1]);y1=Math.max(y1,q[1])}const lo=x0+rnd()*(x1-x0),la=y0+rnd()*(y1-y0);if(!inPoly(lo,la,u))continue;const h=.5+rnd()*2.2;dm.position.copy(P(lo,la,TOP+.01*h));dm.scale.set(.6+rnd(),h,.6+rnd());dm.rotation.y=rnd();dm.updateMatrix();blocks.setMatrixAt(b++,dm.matrix)}blocks.count=b;blocks.castShadow=true;scene.add(blocks)}
+ [['Cairo–Alexandria Desert Road',30.42,30.5],['Agricultural Road',30.78,30.93]].forEach(q=>addLabel(q[0],P(q[1],q[2],TOP+.03),'road'));
  const NM={'Bur Said':'Port Said','El Mansura':'Mansoura','Dumyat':'Damietta','Ismaïlia':'Ismailia','Damanhûr':'Damanhur','Rashid':'Rosetta'};
  M.places.forEach(pl=>{if(pl[0]==='Giza'||pl[0]==='Beni Suef')return;const nm=NM[pl[0]]||pl[0];if(Object.keys(used).some(u=>u.includes(nm)))return;addLabel(nm,P(pl[1],pl[2],TOP+(pl[3]>1e6?.3:.1)))});
  loadModels().then(root=>{if(ctx.dead)return;
@@ -1128,22 +1233,25 @@ function initMap(){
   sites.forEach((st,i)=>{const m=get(i?'Depot':'Factory',i?.0075:.0058);m.position.copy(st.pos);m.rotation.y=.6;scene.add(m)});
   [[31.24,30.05,.0052],[29.92,31.2,.004]].forEach((c,i)=>{const m=get('City',c[2]);m.position.copy(P(c[0],c[1]));m.rotation.y=i*.8;scene.add(m)});
   Object.keys(used).forEach(loc=>{const m=get(/port/i.test(loc)?'Port':'Depot',.006);m.position.copy(P(LOCS[loc][0],LOCS[loc][1]));m.rotation.y=.4;scene.add(m)});
-  trucks.forEach(k=>{const m=get('Truck',.0125);m.traverse(x=>{if(x.isMesh)x.castShadow=false;if(x.isMesh&&x.material&&x.material.name==='CabPaint'){x.material=x.material.clone();x.material.color.setHex(COL[k.key]);k.paint=x.material}});k.g.add(m)});renderer.shadowMap.needsUpdate=true});
- const home=()=>({az:0,pol:.74,rad:cam.aspect<1?19:12.5}),HC=P(30.85,30.5,0);let cur=home(),tgt=home();const C=HC.clone();
+  const dress=(k,col)=>{const L=LOADS[k.load],m=get('Truck',(k.parked?.015:.0105)*L[2]);m.traverse(x=>{if(!x.isMesh)return;x.castShadow=false;const nm=x.material&&x.material.name;if(nm==='CabPaint'){x.material=x.material.clone();x.material.color.setHex(col);k.paint=x.material}else if(nm==='White'){x.material=x.material.clone();x.material.color.setHex(L[1])}});k.g.add(m)};
+  trucks.forEach(k=>dress(k,COL[k.key]));parked.forEach(k=>dress(k,k.col));renderer.shadowMap.needsUpdate=true});
+ const home=()=>({az:0,pol:.58,rad:cam.aspect<1?15.5:9.6}),HC=P(30.6,30.42,0);let cur=home(),tgt=home();const C=HC.clone();
  const size=()=>{const w=box.clientWidth,h=box.clientHeight;renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();const hm=home();if(!ctx.touched&&!ctx.sel){tgt.rad=hm.rad;cur.rad=hm.rad}};
- const card=()=>{const k=ctx.sel;if(!k){info.hidden=true;return}const t=trip(k.r);if(!t)return;info.hidden=false;
-  info.innerHTML=`<b>${esc(k.r.material)}</b><span>${esc(k.r.supplier)} · PO ${esc(k.r.po)} · ${fmtQ(k.r.qty,esc(k.r.unit))}</span><span>${esc(t.loc)} to ${esc(t.site.name)} · about ${t.km} km by road</span><div class="track"><i style="width:${Math.round(t.p*100)}%;background:${t.overdue?'#ff4b3a':'#5fcfad'}"></i></div><span>${t.overdue?'Not arrived, '+fmtDur(t.lateMin)+' past the arrival window':stage(k.r)==='submitted'?'Leaves '+whenT(t.start):'Expected '+winT(t)}</span><div class="tools"><button class="btn sm" data-act="open" data-id="${k.r.id}">Open delivery</button><button class="btn sm" data-act="msel" data-id="">Full map</button></div>`};
+ const card=()=>{const k=ctx.sel;if(!k){info.hidden=true;return}
+  if(k.parked){info.hidden=false;const g0=k.r.gate||{};info.innerHTML=`<b>${esc(k.r.material)}</b><span>${esc(k.r.supplier)} · PO ${esc(k.r.po)} · ${fmtQ((k.r.shipment||{}).qty||k.r.qty,esc(k.r.unit))} · ${LOADS[k.load][0]}</span><span>Parked at ${esc(k.site.name)}</span><span><b style="color:#${k.col.toString(16).padStart(6,'0')}">${k.txt}</b></span><div class="tools"><button class="btn sm" data-act="open" data-id="${k.r.id}">Open delivery</button><button class="btn sm" data-act="msel" data-id="">Full map</button></div>`;return}
+  const t=trip(k.r);if(!t)return;info.hidden=false;
+  info.innerHTML=`<b>${esc(k.r.material)}</b><span>${esc(k.r.supplier)} · PO ${esc(k.r.po)} · ${fmtQ((k.r.shipment||{}).qty||k.r.qty,esc(k.r.unit))} · ${LOADS[k.load][0]}</span><span>${esc(t.loc)} to ${esc(t.site.name)} · about ${t.km} km by road</span><div class="track"><i style="width:${Math.round(t.p*100)}%;background:${t.overdue?'#ff4b3a':'#5fcfad'}"></i></div><span>${t.overdue?'Not arrived, '+fmtDur(t.lateMin)+' past the arrival window':stage(k.r)==='submitted'?'Leaves '+whenT(t.start):'Expected '+winT(t)}</span><div class="tools"><button class="btn sm" data-act="open" data-id="${k.r.id}">Open delivery</button><button class="btn sm" data-act="msel" data-id="">Full map</button></div>`};
  const hint=$('#maphint');
- const ctx=mapCtx={renderer,dead:false,touched:false,hudT:0,sel:null,placing:false,zoom:d=>{ctx.touched=true;tgt.rad=Math.min(40,Math.max(3,tgt.rad+d*(tgt.rad>8?3:1.2)))},reset:()=>{ctx.touched=false;ctx.sel=null;tgt=home();card()},
+ const ctx=mapCtx={renderer,dead:false,touched:false,hudT:0,sel:null,placing:false,zoom:d=>{ctx.touched=true;tgt.rad=Math.min(20,Math.max(2.2,tgt.rad+d*(tgt.rad>8?3:1.2)))},reset:()=>{ctx.touched=false;ctx.sel=null;tgt=home();card()},
   place:()=>{ctx.placing=true;ctx.sel=null;card();hint.textContent='Tap the map where the location is';hint.classList.add('warn');box.classList.add('placing');cv.style.cursor='crosshair'},
-  select:id=>{ctx.sel=trucks.find(k=>k.r.id===id)||null;if(ctx.sel){tgt.rad=3.4;tgt.pol=.95;ctx.touched=true}else{const h=home();tgt.rad=h.rad;tgt.pol=h.pol}card()}};
+  select:id=>{ctx.sel=trucks.find(k=>k.r.id===id)||parked.find(k=>k.r.id===id)||null;if(ctx.sel){tgt.rad=3.4;tgt.pol=.95;ctx.touched=true}else{const h=home();tgt.rad=h.rad;tgt.pol=h.pol}card()}};
  size();new ResizeObserver(size).observe(box);
  let drag=null,moved=0;const ray=new THREE.Raycaster(),m2=new THREE.Vector2(),ground=new THREE.Plane(new THREE.Vector3(0,1,0),-TOP);
  cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,touch:e.pointerType==='touch'};moved=0;cv.setPointerCapture(e.pointerId);if(!ctx.placing)cv.style.cursor='grabbing'});
  cv.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;moved+=Math.abs(dx)+Math.abs(dy);tgt.az-=dx*.006;if(!drag.touch)tgt.pol=Math.min(1.35,Math.max(.3,tgt.pol-dy*.004));drag.x=e.clientX;drag.y=e.clientY;ctx.touched=true});
  cv.addEventListener('pointerup',e=>{if(drag&&moved<6){const b=cv.getBoundingClientRect();m2.set((e.clientX-b.left)/b.width*2-1,-(e.clientY-b.top)/b.height*2+1);ray.setFromCamera(m2,cam);
    if(ctx.placing){const h=ray.ray.intersectPlane(ground,new THREE.Vector3());if(h){const lon=h.x/SX+LON0,lat=-h.z/K+LAT0;if(lon>28.4&&lon<33.2&&lat>28.9&&lat<31.9){ctx.placing=false;box.classList.remove('placing');hint.textContent='Drag to turn, tap a truck';hint.classList.remove('warn');siteForm(null,+lon.toFixed(3),+lat.toFixed(3))}else toast('That point is outside the map. Tap on the land.')}}
-   else{const hit=trucks.map(k=>[k,ray.intersectObject(k.g,true)[0]]).filter(x=>x[1]).sort((a,b)=>a[1].distance-b[1].distance)[0];if(hit)ctx.select(hit[0].r.id)}}drag=null;cv.style.cursor=ctx.placing?'crosshair':'grab'});
+   else{const hit=trucks.concat(parked).map(k=>[k,ray.intersectObject(k.g,true)[0]]).filter(x=>x[1]).sort((a,b)=>a[1].distance-b[1].distance)[0];if(hit)ctx.select(hit[0].r.id)}}drag=null;cv.style.cursor=ctx.placing?'crosshair':'grab'});
  cv.addEventListener('pointercancel',()=>{drag=null;cv.style.cursor='grab'});
  const v3=new THREE.Vector3(),v4=new THREE.Vector3();let last=performance.now();
  let onScreen=true;if(window.IntersectionObserver)new IntersectionObserver(e=>{onScreen=e[0].isIntersecting}).observe(box);
@@ -1151,6 +1259,7 @@ function initMap(){
   const s=1-Math.exp(-dt*4.5);cur.az+=(tgt.az-cur.az)*s;cur.pol+=(tgt.pol-cur.pol)*s;cur.rad+=(tgt.rad-cur.rad)*s;C.lerp(ctx.sel?ctx.sel.g.position:HC,s);
   cam.position.set(C.x+cur.rad*Math.sin(cur.pol)*Math.sin(cur.az),C.y+cur.rad*Math.cos(cur.pol),C.z+cur.rad*Math.sin(cur.pol)*Math.cos(cur.az));cam.lookAt(C);
   const tt=now/1000;if(!still){wave.offset.x=tt*.012;wave.offset.y=tt*.007}rings.forEach((ring,i)=>{const u=((tt+i*.7)%2.6)/2.6;ring.scale.setScalar(1+u*1.2);ring.material.opacity=still?.6:.75*(1-u)});
+  for(const k of parked)if(k.pulse&&!still)k.pad.material.opacity=.55+.4*Math.abs(Math.sin(tt*k.pulse*.6));
   for(const k of trucks){const t=trip(k.r);if(!t)continue;const tp=Math.min(t.p,.95);
    if(still){k.p=tp}else{const a=14*(tp-k.p)-7.5*k.v;k.v+=a*dt;k.p=Math.min(1,Math.max(0,k.p+k.v*dt))} // spring-damper toward the estimated position
    k.curve.getPointAt(k.p,k.g.position);k.curve.getPointAt(Math.min(1,k.p+.006),v3);v4.subVectors(v3,k.g.position);if(v4.lengthSq()>1e-9){v4.normalize();k.g.position.x+=-v4.z*k.lane;k.g.position.z+=v4.x*k.lane;v3.x+=-v4.z*k.lane;v3.z+=v4.x*k.lane;v3.y=k.g.position.y;k.g.lookAt(v3)}
@@ -1169,8 +1278,8 @@ function initMap(){
 /* ---------- detail ---------- */
 function actionsFor(r){const st=stage(r),a=[],role=ses.role;if(role==='supplier'&&r.supplier!==ses.supplier)return a;
  const pre=['ordered','submitted','transit'].includes(st);
- if(role==='procurement'){if(escOpen(r))a.push(['closeEsc','Answer and close escalation',1])}
- if(role==='planning'){if(st==='requested')a.push(['assign','Enter PO number',1]);if(st==='rejected'&&!r.replaced)a.push(['replace','Enter replacement PO',1]);if(st==='toplan')a.push(['edit','Edit PO quantity',0]);if(st==='toplan')a.push(['planSplit','Create delivery plan',1]);if(st==='ordered')a.push(['plan','Change this delivery',0]);if(pre)a.push(['emailPlan','Email plan to supplier',st==='ordered'&&(r.planChanged||!r.notified)],['call','Log follow-up call',0],['chase','Write follow-up message',0]);if(st==='ordered')a.push(['unplan','Remove from plan',0]);if((pre||st==='toplan')&&!escOpen(r))a.push(['escalate','Escalate to Procurement',0,'danger'])}
+ if(role==='procurement'){if(st==='requested'&&r.prApproved)a.push(['assign','Convert PR to PO',1]);if(r.po&&r.flow==='pr'&&!r.shared&&['toplan','ordered'].includes(st))a.push(['sharePO','Share released PO with supplier',1]);if(escOpen(r))a.push(['closeEsc','Answer and close escalation',1]);if(st==='rejected'&&!r.replaced)a.push(['replace','Raise replacement PO',1]);if(st==='toplan'&&!r.contract)a.push(['edit','Edit PO quantity',0])}
+ if(role==='planning'){if(st==='requested'&&!r.prApproved)a.push(['prOk','Mark PR as approved',1]);if(st==='toplan'&&r.contract)a.push(['edit','Edit PO quantity',0]);if(st==='toplan')a.push(['planSplit','Create delivery plan',1]);if(st==='ordered')a.push(['plan','Change this delivery',0]);if(pre)a.push(['emailPlan','Email plan to supplier',st==='ordered'&&(r.planChanged||!r.notified)],['call','Log follow-up call',0],['chase','Write follow-up message',0]);if(st==='ordered')a.push(['unplan','Remove from plan',0]);if((pre||st==='toplan')&&!escOpen(r))a.push(['escalate','Escalate to Procurement',0,'danger'])}
  if(role==='supplier'){if(st==='ordered'&&!r.confirmed)a.push(['confirm','Confirm this delivery',1]);if(pre)a.push(['ship',r.shipment?'Update shipment':'Submit shipment',st==='ordered'&&!!r.confirmed])}
  if(role==='warehouse'){if(['submitted','transit'].includes(st))a.push(['gate','Log truck entry',1]);if(st==='accepted'&&!r.unload)a.push(['unload','Start unloading',1]);if(st==='accepted')a.push(['receive','Receive into stock',!!r.unload]);if(r.gate&&!r.exit&&(r.receipt||st==='rejected'))a.push(['exit','Log truck exit',1]);if(['qc','accepted'].includes(st))a.push(['whReject','Reject at warehouse',0,'danger']);if(r.whReject&&!r.receipt)a.push(['reopen','Withdraw my rejection',0])}
  if(role==='quality'){if(st==='qc')a.push(['qc','Record quality decision',1]);if(r.quality&&!r.receipt&&!r.whReject&&st!=='qc')a.push(['reopen','Change my decision',0])}
@@ -1275,19 +1384,54 @@ function newPO(prefill,after){
   S.records.push(r);log(r,'PO created'+(prefill?' as replacement':'')+': '+v.material+', '+fmtQ(v.qty,v.unit));if(after)after(r);toast('PO saved. Planning can now plan the deliveries.')});
 }
 function newReq(){
- form('Material request','Tell Procurement what production needs and by when.',[
-  {id:'material',label:'Material',value:'',list:materials()},{id:'category',label:'Category',type:'select',options:CATS,value:CATS[0]},
+ form('New purchase requisition (PR)','Planning raises the PR with the delivery date. Once it is approved, Procurement converts it to a PO.',[
+  {id:'pr',label:'PR number',value:'',hint:'for example 1000123456'},{id:'material',label:'Material',value:'',list:materials()},{id:'category',label:'Category',type:'select',options:CATS,value:CATS[0]},
   {id:'qty',label:'Quantity needed',type:'number',value:''},{id:'unit',label:'Unit',type:'select',options:UNITS,value:'kg'},
-  {id:'required',label:'Required date',type:'date',value:''},{id:'requiredTime',label:'Required time (optional)',type:'time',value:''},{id:'priority',label:'Priority',type:'select',options:['Normal','High'],value:'Normal'}],'Send request',(v,check)=>{
-  if(check){const e={};reqd(v,['material','qty','required'],e);posNum(v,'qty',e);if(!e.required&&v.required<today())e.required='The required date is in the past.';return e}
-  const r={id:'D'+(++S.seq),po:'',line:'',material:v.material,category:v.category,supplier:'',qty:v.qty,unit:v.unit,promised:'',required:v.required,requiredTime:v.requiredTime||'',priority:v.priority,entered:today(),enteredAt:new Date().toISOString(),enteredBy:ROLES[ses.role].label,history:[]};
-  S.records.push(r);log(r,'Material request created');toast('Request sent to Procurement.')});
+  {id:'required',label:'Delivery date',type:'date',value:''},{id:'requiredTime',label:'Delivery time (optional)',type:'time',value:''},{id:'priority',label:'Priority',type:'select',options:['Normal','High'],value:'Normal'},
+  {id:'ok',label:'This PR is already approved',type:'check',value:false}],'Save PR',(v,check)=>{
+  if(check){const e={};reqd(v,['pr','material','qty','required'],e);posNum(v,'qty',e);if(!e.pr&&!/^\d{6,12}$/.test(v.pr))e.pr='A PR number is 6 to 12 digits.';if(!e.pr&&S.records.some(r=>r.pr===v.pr&&r.material===v.material&&!r.cancelled))e.pr='This PR and material is already in the register.';if(!e.required&&v.required<today())e.required='The delivery date is in the past.';return e}
+  const r={id:'D'+(++S.seq),po:'',line:'',pr:v.pr,flow:'pr',prApproved:v.ok?new Date().toISOString():'',material:v.material,category:v.category,supplier:'',qty:v.qty,unit:v.unit,promised:'',required:v.required,requiredTime:v.requiredTime||'',priority:v.priority,entered:today(),enteredAt:new Date().toISOString(),enteredBy:ROLES[ses.role].label,history:[]};
+  S.records.push(r);log(r,`PR ${v.pr} created`+(v.ok?', approved':''));toast(v.ok?'PR saved. Procurement can convert it to a PO.':'PR saved. Mark it approved when it is.')});
 }
+/* ---------- contracts: Procurement issues them, Planning creates POs from them ---------- */
+const conUsed=c=>{const seen=new Set();let n=0;for(const r of S.records)if(r.contract===c.no&&!r.cancelled){const k=r.po+'/'+r.line;if(!seen.has(k)){seen.add(k);n+=+(r.poQty||r.qty)||0}}return n};
+const conLeft=c=>Math.max(0,c.qty-conUsed(c));
+const conState=c=>c.closed?'closed':c.to<today()?'expired':c.from>today()?'not started':'active';
+function contractForm(c){if(!S.suppliers.length){toast('Add a supplier first on the Accuracy page.');return}
+ form(c?'Edit contract '+c.no:'New contract','A long-period deal. Planning creates POs from it as production needs them.',[
+  c?{id:'no',label:'Contract number',type:'static',value:c.no}:{id:'no',label:'Contract number',value:'',hint:'for example 4600001234'},
+  {id:'supplier',label:'Supplier',type:'select',options:S.suppliers,value:c?c.supplier:S.suppliers[0]},{id:'material',label:'Material',value:c?c.material:'',list:materials()},
+  {id:'category',label:'Category',type:'select',options:CATS,value:c?c.category:CATS[0]},{id:'qty',label:'Total contract quantity',type:'number',value:c?c.qty:''},{id:'unit',label:'Unit',type:'select',options:UNITS,value:c?c.unit:'kg'},
+  {id:'from',label:'Valid from',type:'date',value:c?c.from:today()},{id:'to',label:'Valid to',type:'date',value:c?c.to:''},{id:'lead',label:'Lead time (days from PO to delivery)',type:'number',value:c?c.lead:14}],c?'Save':'Save contract',(v,ch)=>{
+  const no=c?c.no:String(v.no).trim();
+  if(ch){const e={};reqd(v,c?['material','qty','from','to']:['no','material','qty','from','to'],e);posNum(v,'qty',e);if(!c&&!e.no&&(S.contracts||[]).some(x=>x.no===no))e.no='This contract number already exists.';if(!e.to&&!e.from&&v.to<v.from)e.to='The end date is before the start date.';if(c&&!e.qty&&v.qty<conUsed(c))e.qty=`POs already use ${fmtQ(conUsed(c),c.unit)}.`;if(!(v.lead>=0))e.lead='Enter the lead time in days.';return e}
+  S.contracts=S.contracts||[];const d={no,supplier:v.supplier,material:v.material,category:v.category,qty:v.qty,unit:v.unit,from:v.from,to:v.to,lead:Math.round(v.lead)};
+  if(c)Object.assign(c,d);else S.contracts.push(Object.assign({id:'C'+(++S.seq),made:new Date().toISOString()},d));
+  log(null,`Contract ${no} ${c?'updated':'issued'}: ${v.material}, ${fmtQ(v.qty,v.unit)} with ${v.supplier}, ${fmt(v.from)} to ${fmt(v.to)}`);toast(c?'Contract saved.':'Contract saved. Planning can now create POs from it.')})}
+function callOff(c){const left=conLeft(c),early=ymd(new Date(Date.now()+c.lead*864e5));
+ form('Create PO from contract '+c.no,`${c.material} · ${c.supplier} · ${fmtQ(left,c.unit)} left · lead time ${plural(c.lead,'day')}, so the earliest delivery is ${fmt(early)}`,[
+  {id:'po',label:'PO number (10 digits)',value:'',hint:'4500012345'},{id:'line',label:'PO item',value:'10'},{id:'qty',label:'PO quantity ('+c.unit+')',type:'number',value:''},
+  {id:'required',label:'Delivery date',type:'date',value:early},{id:'priority',label:'Priority',type:'select',options:['Normal','High'],value:'Normal'}],'Create PO',(v,ch)=>{
+  if(ch){const e=poCheck({po:v.po,line:v.line,material:c.material,qty:v.qty});delete e.material;reqd(v,['required'],e);if(!e.qty&&v.qty>left)e.qty=`Only ${fmtQ(left,c.unit)} is left on this contract.`;if(!e.required&&v.required<early)e.required=`The lead time is ${plural(c.lead,'day')}. Earliest delivery is ${fmt(early)}.`;if(!e.required&&v.required>c.to)e.required=`The contract ends on ${fmt(c.to)}.`;return e}
+  const r={id:'D'+(++S.seq),po:v.po,line:v.line,contract:c.no,flow:'contract',material:c.material,category:c.category,supplier:c.supplier,qty:v.qty,poQty:v.qty,unit:c.unit,promised:'',required:v.required,requiredTime:'',priority:v.priority,entered:today(),enteredAt:new Date().toISOString(),docDate:today(),enteredBy:ROLES[ses.role].label,history:[]};
+  S.records.push(r);log(r,`PO ${v.po} created from contract ${c.no}: ${fmtQ(v.qty,c.unit)} for ${fmt(v.required)}`);ui.view='plans';toast('PO created. Build the delivery plan and email it to the supplier.')})}
+function vContracts(){const cs=(S.contracts||[]).slice().sort((a,b)=>(conState(a)==='active'?0:1)-(conState(b)==='active'?0:1)||a.to.localeCompare(b.to));
+ const chip={active:'c-ok',expired:'c-crit',closed:'c-neutral','not started':'c-info'};
+ return head('Contracts',can('contract')?'Long-period deals you issued. Planning creates the POs from them.':'Create a PO from a contract when production needs the material.',can('contract')?`<button class="btn pri" data-act="newContract">${ic('handshake',18)}New contract</button>`:'')+
+ (cs.length?`<div class="tiles">${cs.map(c=>{const used=conUsed(c),left=conLeft(c),pct=Math.min(100,Math.round(used/c.qty*100)),st=conState(c),days=dayDiff(c.to,today()),pos=new Set(S.records.filter(r=>r.contract===c.no&&!r.cancelled).map(r=>r.po)).size;
+  return `<section class="card panel tile"><div class="suphead"><div><b>${esc(c.material)}</b><div class="muted">${esc(c.supplier)} · Contract ${esc(c.no)}</div></div><span class="chip ${chip[st]}">${st==='active'&&days<=30?'Ends in '+plural(days,'day'):st[0].toUpperCase()+st.slice(1)}</span></div>
+  <div style="height:8px;border-radius:8px;background:var(--line);overflow:hidden"><div style="height:100%;width:${pct}%;background:${pct>=90?'var(--warn)':'var(--ok)'}"></div></div>
+  <div class="muted">${fmtQ(used,c.unit)} ordered of ${fmtQ(c.qty,c.unit)} · <b>${fmtQ(left,c.unit)} left</b> · ${plural(pos,'PO')}</div>
+  <div class="muted">${fmt(c.from)} to ${fmt(c.to)} · lead time ${plural(c.lead,'day')}</div>
+  <div class="tools">${can('callOff')&&st==='active'&&left>0?`<button class="btn pri sm" data-act="callOff" data-id="${c.id}">Create PO from contract</button>`:''}${can('contract')?`<button class="btn sm" data-act="editContract" data-id="${c.id}">Edit</button>${c.closed?'':`<button class="btn sm" data-act="closeContract" data-id="${c.id}">Close</button>`}`:''}</div></section>`}).join('')}</div>`
+ :`<section class="card panel"><p class="muted" style="margin:0">${can('contract')?'No contracts yet. Add the first one.':'No contracts yet. Procurement issues them.'}</p></section>`)}
+function sharePO(r){const who=(S.supInfo[r.supplier]||{}).email||'',txt=`Subject: Released PO ${r.po} - ${r.material}\n\nDear ${r.supplier} team,\n\nPlease find our released purchase order:\n\nPO number: ${r.po}, item ${r.line}\nMaterial: ${r.material}\nQuantity: ${fmtQ(r.poQty||r.qty,r.unit)}\nRequested delivery: ${r.required?fmt(r.required):'to be agreed'}\n\nOur Planning team (in copy) will arrange the exact delivery dates and quantities with you and will follow the delivery until it is received. Please confirm receipt of this PO.\n\nBest regards,\nProcurement`;
+ sheet(`<h2>Share released PO with supplier</h2><p class="muted" style="margin:0">Copy this into an email to ${esc(r.supplier)}${who?' ('+esc(who)+')':''} and put Planning in copy.</p><textarea id="shareTxt" style="min-height:260px">${esc(txt)}</textarea><div class="tools"><button class="btn pri" data-act="shareCopy" data-id="${r.id}">Copy and mark as shared</button><button class="btn" data-act="close">Cancel</button></div>`)}
 function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;const T=today();
  const guard=p=>{if(!can(p)){toast('Your department cannot do this.');return false}return true};
- if(kind==='assign'&&guard('assignPO'))form('Enter PO number',label(r),poFields(r).filter(f=>['po','line','supplier'].includes(f.id)),'Save PO',(v,c)=>{
+ if(kind==='assign'&&guard('assignPO'))form('Convert PR to PO',label(r)+(r.pr?' · PR '+r.pr:'')+' · enter the released PO',poFields(r).filter(f=>['po','line','supplier'].includes(f.id)),'Save PO',(v,c)=>{
   if(c)return poCheck(Object.assign({material:r.material,qty:r.qty},v),r.id);
-  Object.assign(r,{po:v.po,line:v.line,supplier:v.supplier,poQty:r.qty,docDate:T});log(r,`PO ${v.po} entered with ${v.supplier}`);toast('PO saved. You can now plan the deliveries.')});
+  Object.assign(r,{po:v.po,line:v.line,supplier:v.supplier,poQty:r.qty,docDate:T,flow:'pr',released:T});log(r,`PR ${r.pr||''} converted to released PO ${v.po} with ${v.supplier}`);toast('PO saved. Now share it with the supplier.')});
  if(kind==='ship'&&guard('shipment')){const s=r.shipment||{},loc=S.supLoc[r.supplier],site=siteOf(r),h=LOCS[loc]?driveH(loc,site):null,now=new Date();
   form(r.shipment?'Update shipment':'Submit shipment',label(r)+(h?` · about ${Math.round(kmTo(loc,site))} km and ${h.toFixed(1)} hours by road from ${loc} to ${site.name}`:''),[
   {id:'dispatch',label:'Dispatch date',type:'date',value:s.dispatch||T},{id:'time',label:'Dispatch time',type:'time',value:s.at?s.at.slice(11,16):hm24(now)},
@@ -1334,7 +1478,9 @@ function doAction(kind,id){const r=S.records.find(x=>x.id===id);if(!r)return;con
   log(r,`Delivery plan created: ${parts.map(p=>fmt(p.date)+' '+fmtQ(p.qty,r.unit)).join('; ')}`+(sum<total-1e-6?`; ${fmtQ(total-sum,r.unit)} still to plan`:''));toast('Plan saved. Email it to the supplier for confirmation.')});
  if(kind==='confirm'&&ses.role==='supplier'&&r.supplier===ses.supplier){r.confirmed=new Date().toISOString();log(r,`Supplier confirmed delivery: ${fmt(r.promised)}, ${fmtQ(r.qty,r.unit)}`);save();closeSheet();render();toast('Delivery confirmed.');return}
  if(kind==='emailPlan'&&ses.role==='planning'){emailPlanFor(r.supplier);return}
- if(kind==='edit'&&guard('editPO')&&stage(r)==='toplan')form('Edit PO quantity',label(r)+' · only before it is planned',[{id:'qty',label:'Quantity ('+r.unit+')',type:'number',value:r.qty}],'Save',(v,c)=>{
+ if(kind==='prOk'&&guard('createRequest')){r.prApproved=new Date().toISOString();log(r,`PR ${r.pr||''} approved, handed to Procurement`);save();render();toast('Procurement can now convert it to a PO.');return}
+ if(kind==='sharePO'&&guard('assignPO')){sharePO(r);return}
+ if(kind==='edit'&&guard('editPO')&&stage(r)==='toplan'&&(ses.role==='planning')===!!r.contract)form('Edit PO quantity',label(r)+' · only before it is planned',[{id:'qty',label:'Quantity ('+r.unit+')',type:'number',value:r.qty}],'Save',(v,c)=>{
   if(c){const e={};reqd(v,['qty'],e);posNum(v,'qty',e);return e}
   log(r,`PO quantity changed from ${fmtQ(r.qty,r.unit)} to ${fmtQ(v.qty,r.unit)}`);r.qty=v.qty;r.poQty=v.qty;toast('PO updated. Planning has been alerted.')});
  if(kind==='reopen'&&((ses.role==='quality'&&r.quality&&!r.whReject)||(ses.role==='warehouse'&&r.whReject)))form(ses.role==='quality'?'Change my decision':'Withdraw my rejection','This clears your current decision so you can record a new one.',[{id:'why',label:'Reason',type:'textarea',value:''}],'Clear decision',(v,c)=>{
@@ -1410,6 +1556,17 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  if(a==='roleSupplier'){ses.role='supplier';ses.supplier=$('#supSel').value;ui.view='desk';render();return}
  if(a==='lock'){lock();return}
  if(a==='mute'){muted=!muted;PREF.sound=muted?'off':'on';applyPrefs();$('#alarm').innerHTML=alarmHtml();return}
+ if(ses.portalMode&&['switch','lock','role','roleSupplier','adminLogin','reset','join'].includes(a))return;
+ if(a==='readSup'&&ses.portalMode){S.seenSup[ses.supplier]=new Date().toISOString();try{localStorage.setItem('supplygate.pseen',JSON.stringify(S.seenSup))}catch(e){}render();return}
+ if(a==='newContract'&&can('contract')){contractForm();return}
+ if(a==='editContract'&&can('contract')){contractForm(S.contracts.find(c=>c.id===t.dataset.id));return}
+ if(a==='closeContract'&&can('contract')){const c=S.contracts.find(c=>c.id===t.dataset.id);c.closed=today();log(null,'Contract '+c.no+' closed');save();render();return}
+ if(a==='callOff'&&can('callOff')){callOff(S.contracts.find(c=>c.id===t.dataset.id));return}
+ if(a==='shareCopy'&&can('assignPO')){const r=S.records.find(x=>x.id===t.dataset.id),tx=$('#shareTxt').value;const done=()=>{r.shared=new Date().toISOString();log(r,`Released PO ${r.po} shared with ${r.supplier}, Planning in copy`);save();closeSheet();render();toast('Copied. Paste it into your email.')};navigator.clipboard.writeText(tx).then(done).catch(()=>{$('#shareTxt').select();done()});return}
+ if(a==='portalMake'&&ses.admin){if(!syncOn()){toast('Turn on team sync first.');return}S.portal[t.dataset.s]={s:rndHex(20),made:new Date().toISOString()};log(null,'Admin created a supplier portal link for '+t.dataset.s);save().then(()=>{portalPublish();render()});return}
+ if(a==='portalCopy'&&ses.admin){portalLink(t.dataset.s).then(l=>navigator.clipboard.writeText(l).then(()=>toast('Portal link copied. Send it only to this supplier.')).catch(()=>sheet(`<h2>Portal link</h2><textarea readonly style="min-height:140px;font-size:12px">${esc(l)}</textarea><div class="tools"><button class="btn" data-act="close">Close</button></div>`)));return}
+ if(a==='portalReset'&&ses.admin){const old=S.portal[t.dataset.s];portalOff(old.s);delete pubDone[t.dataset.s];if(t.dataset.off){delete S.portal[t.dataset.s];log(null,'Admin turned off the supplier portal for '+t.dataset.s)}else{S.portal[t.dataset.s]={s:rndHex(20),made:new Date().toISOString()};log(null,'Admin reset the supplier portal link for '+t.dataset.s)}save().then(()=>{portalPublish();render()});toast(t.dataset.off?'Portal turned off. The old link no longer works.':'New link made. The old link no longer works.');return}
+ if(a==='accessSeen'&&ses.admin){(S.access||[]).forEach(x=>x.seen=true);save();render();return}
  if(a==='myPass'&&ses.user){myPassword();return}
  if(a==='userAdd'&&ses.admin){userForm();return}
  if(a==='userEdit'&&ses.admin){userForm(S.users.find(u=>u.id===t.dataset.id));return}
@@ -1446,7 +1603,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
   form('Remove '+x.name+'?','Past deliveries keep their history. New plans can no longer use this site.',[],'Remove site',(v,c)=>{if(c)return{};S.sites=S.sites.filter(y=>y!==x);log(null,'Delivery site removed: '+x.name)});return}
  if(a==='msel'){if(mapCtx)mapCtx.select(t.dataset.id);return}
  if(a==='mz'||a==='mr'){if(mapCtx)a==='mr'?mapCtx.reset():mapCtx.zoom(+t.dataset.d);return}
- if(a==='clearSample'){form('Remove sample data?','All sample deliveries, suppliers and log entries will be deleted so you can enter real data.',[],'Remove sample data',(v,c)=>{if(c)return{};S=seed(false);migrate();ui.view='import';toast('Sample data removed. Import your suppliers and orders from SAP to start.')});return}
+ if(a==='clearSample'){form('Remove sample data?','All sample deliveries, suppliers and log entries will be deleted so you can enter real data.',[],'Remove sample data',(v,c)=>{if(c)return{};const keep={rules:S.rules,adminHash:S.adminHash,users:S.users,devices:S.devices,access:S.access};S=seed(false);Object.assign(S,keep);migrate();ui.view='import';toast('Sample data removed. Import your suppliers and orders from SAP to start.')});return}
 });
 document.addEventListener('submit',e=>{if(e.target.id==='frm'){e.preventDefault();if(S)submitForm();else{const v={c:$('#f_c').value.trim()};const errs=formCb.cb(v,true);if(errs.c){$('#f_c_e').textContent=errs.c;return}closeSheet();formCb.cb(v,false)}}});
 document.addEventListener('input',e=>{if(e.target.id==='q'){ui.q=e.target.value;$('.gx').hidden=!ui.q;if(LIVE.includes(ui.view))$('#vbody').innerHTML=viewHtml(insights());gres(true)}});
@@ -1456,8 +1613,9 @@ document.addEventListener('click',e=>{if(!e.target.closest('.gsearch')){const el
 document.addEventListener('change',e=>{if(e.target.id==='langSel'){setPref('lang',e.target.value);S?renderRoles():renderLock();return}if(e.target.id==='admFile'&&e.target.files[0]&&ses.admin){e.target.files[0].text().then(tx=>{try{const v=JSON.parse(tx);if(!v.salt||!v.iv||!v.ct)throw 0;store.set(tx);lock();toast('Backup restored. Unlock it with the passphrase it was saved with.')}catch(x){toast('This file is not a SupplyGate backup.')}});return}if(e.target.id==='impFile'&&e.target.files[0]){readImport(e.target.files[0]);return}if(e.target.dataset&&e.target.dataset.map){const[si,k]=e.target.dataset.map.split('|');const m=imp.sheets[+si].map;if(e.target.value==='')delete m[k];else m[k]=+e.target.value;render();return}if(e.target.id==='fStage'){ui.fStage=e.target.value;$('#rows').innerHTML=rowsHtml()}if(e.target.id==='fCat'){ui.fCat=e.target.value;$('#rows').innerHTML=rowsHtml()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').innerHTML)closeSheet();if(e.target.id==='q'&&e.key==='Enter'){remember();if(!LIVE.includes(ui.view)){ui.view='register';render()}else gres(false)}});
 applyPrefs();
-renderLock();
-bootSync();
+(()=>{let cfg=null;const m=/[#&]p=([A-Za-z0-9+/=]+)/.exec(location.hash);
+ try{if(m){cfg=JSON.parse(atob(m[1]));history.replaceState(null,'',location.pathname+location.search)}else if(!store.get())cfg=JSON.parse(localStorage.getItem('supplygate.portal')||'null')}catch(e){cfg=null}
+ if(cfg&&cfg.u&&cfg.k&&cfg.s&&cfg.i&&window.crypto&&crypto.subtle)portalBoot(cfg);else{renderLock();bootSync()}})();
 </script>
 </body>
 </html>
