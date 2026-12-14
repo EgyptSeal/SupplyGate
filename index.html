@@ -456,7 +456,16 @@ async function syncTick(){if(!syncOn()||!ses.key||!ses.role||document.hidden||ti
   if(v>syncV){if($('#modal').innerHTML){setTimeout(syncTick,1500);return}await adopt(dirty)}else if(dirty)await syncPush();else setSync('ok')}catch(e){setSync('offline')}finally{ticking=false}}
 /* Live channel: a Supabase Realtime broadcast tells the other devices the moment something is saved.
    It carries no data, only "something changed". If it cannot connect, the app checks every 3 seconds instead. */
-async function liveStart(){if(!syncOn()||ws||!/^https?:/.test(SYNC.u))return;wsTopic='realtime:sg-'+(await sha('sg-live:'+SYNC.w)).slice(0,32);
+async function ping(cfg,name){try{const h={'Content-Type':'application/json',apikey:cfg.k};if(cfg.k.startsWith('eyJ'))h.Authorization='Bearer '+cfg.k;await fetch(cfg.u.replace(/\/+$/,'')+'/realtime/v1/api/broadcast',{method:'POST',headers:h,body:JSON.stringify({messages:[{topic:name,event:'ping',payload:{}}]})})}catch(e){}}
+function listen(cfg,name,onPing,onState){let sock=null,hb=null,wait=2000,stop=false,ref=0;const topic='realtime:'+name;
+ const open=()=>{if(stop||!/^https?:/.test(cfg.u))return;try{sock=new WebSocket(cfg.u.replace(/^http/,'ws').replace(/\/+$/,'')+'/realtime/v1/websocket?apikey='+encodeURIComponent(cfg.k)+'&vsn=1.0.0')}catch(e){return}const me2=sock;
+  me2.onopen=()=>{me2.send(JSON.stringify({topic,event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},presence:{key:''},postgres_changes:[],private:false}},ref:String(++ref)}));hb=setInterval(()=>{if(me2.readyState===1)me2.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:String(++ref)}))},25000)};
+  me2.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(x){return}if(m.topic!==topic)return;if(m.event==='phx_reply'&&m.payload&&m.payload.status==='ok'){wait=2000;onState&&onState(true)}if(m.event==='broadcast')onPing();if(m.event==='phx_error'||m.event==='phx_close')me2.close()};
+  me2.onerror=()=>{};me2.onclose=()=>{clearInterval(hb);onState&&onState(false);if(!stop){setTimeout(open,wait);wait=Math.min(wait*2,60000)}}};
+ open();return{stop:()=>{stop=true;clearInterval(hb);if(sock){sock.onclose=null;sock.close()}}}}
+let inboxLive=null,pLive=null,pLiveOk=false,inboxAgain=false;
+async function inboxListen(){if(inboxLive||!syncOn())return;const name='sgi-'+(await sha('sg-inbox-live:'+await inboxKey(SYNC.w))).slice(0,32);if(inboxLive)return;inboxLive=listen(SYNC,name,()=>inboxCheck())}
+async function liveStart(){inboxListen();if(!syncOn()||ws||!/^https?:/.test(SYNC.u))return;wsTopic='realtime:sg-'+(await sha('sg-live:'+SYNC.w)).slice(0,32);
  let sock;try{sock=new WebSocket(SYNC.u.replace(/^http/,'ws').replace(/\/+$/,'')+'/realtime/v1/websocket?apikey='+encodeURIComponent(SYNC.k)+'&vsn=1.0.0')}catch(e){return}ws=sock;
  sock.onopen=()=>{sock.send(JSON.stringify({topic:wsTopic,event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},presence:{key:''},postgres_changes:[],private:false}},ref:String(++wsRef)}));
   wsHb=setInterval(()=>{if(sock.readyState===1)sock.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:String(++wsRef)}))},25000)};
@@ -467,7 +476,7 @@ async function liveStart(){if(!syncOn()||ws||!/^https?:/.test(SYNC.u))return;wsT
  sock.onerror=()=>{};
  sock.onclose=()=>{clearInterval(wsHb);if(ws===sock)ws=null;const was=wsOk;wsOk=false;if(was)setSync(syncState);if(syncOn()){setTimeout(liveStart,wsWait);wsWait=Math.min(wsWait*2,60000)}}}
 function liveTell(){if(ws&&wsOk&&ws.readyState===1)ws.send(JSON.stringify({topic:wsTopic,event:'broadcast',payload:{type:'broadcast',event:'saved',payload:{v:syncV}},ref:String(++wsRef)}))}
-function liveStop(){const s0=ws;ws=null;wsOk=false;clearInterval(wsHb);if(s0){s0.onclose=null;s0.close()}}
+function liveStop(){if(inboxLive){inboxLive.stop();inboxLive=null}const s0=ws;ws=null;wsOk=false;clearInterval(wsHb);if(s0){s0.onclose=null;s0.close()}}
 setInterval(()=>{tickN++;if(!wsOk||tickN%7===0)syncTick()},3000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(syncOn()&&!ws)liveStart();syncTick()}});
 window.addEventListener('online',()=>{if(syncOn()&&!ws){wsWait=2000;liveStart()}syncTick()});
@@ -494,7 +503,7 @@ async function pDec(aes,o){return JSON.parse(new TextDecoder().decode(await cryp
 async function pushAny(cfg,k,data){let v=await rpc('sg_version',{p_k:k},cfg);for(let i=0;i<3;i++){const r=await rpc('sg_push',{p_k:k,p_data:data,p_version:v},cfg);if(r>0)return r;v=-r}return 0}
 function portalView(sup){const pick=r=>{const o={};for(const f of PFIELDS)if(r[f]!==undefined)o[f]=r[f];return o};
  return{supplier:sup,chat:thread(sup).slice(-150),records:S.records.filter(r=>r.supplier===sup&&r.po&&!r.cancelled).map(pick),supLoc:{[sup]:S.supLoc[sup]},supInfo:{[sup]:(S.supInfo||{})[sup]},sites:S.sites,rules:S.rules||{},audit:S.audit.filter(e=>e.sup===sup&&PSEE.test(e.text)).slice(0,80).map(e=>({t:e.t,role:e.role,who:e.role==='supplier'?e.who:ROLES[e.role]?ROLES[e.role].label:'',text:e.text,ref:e.ref,sup}))}}
-async function portalPublish(){if(!syncOn()||!ses.key||!S||!S.portal)return;for(const[sup,p]of Object.entries(S.portal)){if(!S.suppliers.includes(sup))continue;try{const view=portalView(sup),h=await sha(JSON.stringify(view));if(pubDone[sup]===h)continue;const ks=await portalKeys(p.s);view.at=new Date().toISOString();if(await pushAny(SYNC,ks.out,JSON.stringify(await pEnc(ks.aes,view))))pubDone[sup]=h}catch(e){}}}
+async function portalPublish(){if(!syncOn()||!ses.key||!S||!S.portal)return;for(const[sup,p]of Object.entries(S.portal)){if(!S.suppliers.includes(sup))continue;try{const view=portalView(sup),h=await sha(JSON.stringify(view));if(pubDone[sup]===h)continue;const ks=await portalKeys(p.s);view.at=new Date().toISOString();if(await pushAny(SYNC,ks.out,JSON.stringify(await pEnc(ks.aes,view)))){pubDone[sup]=h;ping(SYNC,'sgp-'+ks.pid+ks.out.slice(-16))}}catch(e){}}}
 async function portalOff(sec){try{const ks=await portalKeys(sec);await pushAny(SYNC,ks.out,'{"off":1}')}catch(e){}}
 async function portalLink(sup){const p=S.portal[sup];return location.origin+location.pathname+'#p='+btoa(JSON.stringify({u:SYNC.u,k:SYNC.k,s:p.s,i:await inboxKey(SYNC.w)})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
 const cleanStr=(x,n)=>String(x==null?'':x).slice(0,n||60);
@@ -506,17 +515,17 @@ function applyPortal(sup,o){const note=(r,text)=>S.audit.unshift({t:new Date().t
  if(o.kind==='ship'){const v=o.shipment||{},q=+v.qty;if(!['ordered','submitted','transit'].includes(st)||!isDate(v.dispatch)||!isDate(v.eta)||!(q>0)||q>r.qty*1.1||v.eta<v.dispatch)return false;const had=!!r.shipment,tm=/^\d\d:\d\d$/.test(String(v.at||'').slice(11,16))?String(v.at).slice(11,16):'08:00';
   r.shipment={dispatch:v.dispatch,at:v.dispatch+'T'+tm,eta:v.eta,qty:q,batch:cleanStr(v.batch),truck:cleanStr(v.truck),driver:cleanStr(v.driver),dn:cleanStr(v.dn),coa:!!v.coa};note(r,`Shipment ${had?'updated':'submitted'}: dispatch ${fmt(v.dispatch)} ${t12(tm)}, ETA ${fmt(v.eta)}, batch ${cleanStr(v.batch)}`);return true}
  return false}
-async function inboxCheck(){if(inboxBusy||!syncOn()||!ses.key||!ses.role||ses.portalMode||!S||!S.portal||!Object.keys(S.portal).length||document.hidden||$('#modal').innerHTML)return;inboxBusy=true;
+async function inboxCheck(){if(inboxBusy){inboxAgain=true;return}if(!syncOn()||!ses.key||!ses.role||ses.portalMode||!S||!S.portal||!Object.keys(S.portal).length||document.hidden||$('#modal').innerHTML)return;inboxBusy=true;
  try{const ik=await inboxKey(SYNC.w),v=await rpc('sg_version',{p_k:ik});if(!v||v===inboxSeen)return;const a=await rpc('sg_pull',{p_k:ik});let msgs=[];try{msgs=JSON.parse(a[0].data)}catch(e){}
   if(!Array.isArray(msgs)||!msgs.length){inboxSeen=v;return}const keys={};for(const[sup,p]of Object.entries(S.portal)){const ks=await portalKeys(p.s);keys[ks.pid]={sup,aes:ks.aes}}
   let n=0;S.inboxDone=S.inboxDone||[];for(const m of msgs.slice(0,200)){if(!m||S.inboxDone.includes(m.n))continue;const k=keys[m.pid];if(!k)continue;let o;try{o=await pDec(k.aes,m)}catch(e){continue}if(applyPortal(k.sup,o))n++;S.inboxDone.push(m.n)}
-  S.inboxDone=S.inboxDone.slice(-400);if(n){await save();render()}const r=await rpc('sg_push',{p_k:ik,p_data:'[]',p_version:v});inboxSeen=r>0?r:-1}catch(e){}finally{inboxBusy=false}}
+  S.inboxDone=S.inboxDone.slice(-400);if(n){await save();render()}const r=await rpc('sg_push',{p_k:ik,p_data:'[]',p_version:v});inboxSeen=r>0?r:-1}catch(e){}finally{inboxBusy=false;if(inboxAgain){inboxAgain=false;setTimeout(inboxCheck,50)}}}
 setInterval(inboxCheck,5000);
 /* --- the supplier's side --- */
 const devId=()=>{try{let d=localStorage.getItem('supplygate.dev');if(!d){d=rndHex(8);localStorage.setItem('supplygate.dev',d)}return d}catch(e){return'nostore'}};
 const uaShort=()=>{const u=navigator.userAgent,b=/Edg\//.test(u)?'Edge':/Chrome\//.test(u)?'Chrome':/Firefox\//.test(u)?'Firefox':/Safari\//.test(u)?'Safari':'Browser',o=/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad/.test(u)?'iPhone or iPad':/Mac OS/.test(u)?'Mac':/Linux/.test(u)?'Linux':'device';return b+' on '+o};
 async function portalSend(msgs){if(!msgs.length)return true;const out=[];for(const o of msgs)out.push(Object.assign({pid:pKeys.pid,n:rndHex(8)},await pEnc(pKeys.aes,o)));
- for(let i=0;i<4;i++){try{const v=await rpc('sg_version',{p_k:PORTAL.i},PORTAL);let cur=[];if(v){const a=await rpc('sg_pull',{p_k:PORTAL.i},PORTAL);try{cur=JSON.parse(a[0].data)}catch(e){}if(!Array.isArray(cur))cur=[]}const r=await rpc('sg_push',{p_k:PORTAL.i,p_data:JSON.stringify(cur.concat(out).slice(-300)),p_version:v},PORTAL);if(r>0)return true}catch(e){await new Promise(r=>setTimeout(r,700))}}return false}
+ for(let i=0;i<4;i++){try{const v=await rpc('sg_version',{p_k:PORTAL.i},PORTAL);let cur=[];if(v){const a=await rpc('sg_pull',{p_k:PORTAL.i},PORTAL);try{cur=JSON.parse(a[0].data)}catch(e){}if(!Array.isArray(cur))cur=[]}const r=await rpc('sg_push',{p_k:PORTAL.i,p_data:JSON.stringify(cur.concat(out).slice(-300)),p_version:v},PORTAL);if(r>0){ping(PORTAL,'sgi-'+(await sha('sg-inbox-live:'+PORTAL.i)).slice(0,32));return true}}catch(e){await new Promise(r=>setTimeout(r,700))}}return false}
 async function portalSave(){const msgs=[];for(const r of S.records){const b=pBase[r.id]||{};if(r.confirmed&&!b.confirmed&&!(pPending[r.id]||{}).confirmed){msgs.push({kind:'confirm',id:r.id});(pPending[r.id]=pPending[r.id]||{}).confirmed=r.confirmed}
   const sj=JSON.stringify(r.shipment||null);if(r.shipment&&sj!==JSON.stringify(b.shipment||null)&&sj!==(pPending[r.id]||{}).ship){msgs.push({kind:'ship',id:r.id,shipment:r.shipment});(pPending[r.id]=pPending[r.id]||{}).ship=sj}}
  if(msgs.length&&!(await portalSend(msgs)))toast('Could not send. Check your internet connection and try again.')}
@@ -528,7 +537,7 @@ async function portalLoad(first){let row;try{if(!first){const v=await rpc('sg_ve
  let seen={};try{seen=JSON.parse(localStorage.getItem('supplygate.pseen')||'{}')}catch(e){}
  const ch=(view.chat||[]).slice();pChat=pChat.filter(m=>!ch.some(x=>x.id===m.id));pChat.forEach(m=>ch.push(m));
  S={chat:{[view.supplier]:ch},records:view.records,suppliers:[view.supplier],supLoc:view.supLoc||{},supInfo:view.supInfo||{},sites:view.sites,audit:view.audit||[],rules:view.rules,recent:[],seenSup:seen,seenProc:'',seq:0,users:[]};migrate();
- ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';document.title=view.supplier+' · Beyti Supply Gate';render();if(first){splash(view.supplier);portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);clearInterval(pTimer);pTimer=setInterval(()=>{if(!document.hidden&&S&&ses.portalMode)portalLoad(false)},5000)}}
+ ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';document.title=view.supplier+' · Beyti Supply Gate';render();if(first){splash(view.supplier);portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);clearInterval(pTimer);pTimer=setInterval(()=>{if(!document.hidden&&S&&ses.portalMode)portalLoad(false)},pLiveOk?20000:4000);if(pLive)pLive.stop();pLive=listen(PORTAL,'sgp-'+pKeys.pid+pKeys.out.slice(-16),()=>{if(S&&ses.portalMode)portalLoad(false)},ok=>{pLiveOk=ok})}}
 async function portalBoot(cfg){PORTAL=cfg;try{localStorage.setItem('supplygate.portal',JSON.stringify(cfg))}catch(e){}pKeys=await portalKeys(cfg.s);
  $('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<b>SupplyGate</b></div><p class="muted" style="margin:0">Opening your supplier portal…</p></div></div>`;
  pTries=0;await portalLoad(true)}
@@ -552,7 +561,7 @@ function chatUnread(sup){if(!S)return 0;if(ses.portalMode)return thread(ses.supp
 function chatSeen(sup){if(ses.portalMode){try{localStorage.setItem('supplygate.pchat',new Date().toISOString())}catch(e){}return}if(!chatUnread(sup))return;S.chatSeen=S.chatSeen||{};(S.chatSeen[sup]=S.chatSeen[sup]||{})[ses.role]=new Date().toISOString();save()}
 function chatSend(){const el=$('#chatInp'),text=(el?el.value:'').trim().slice(0,1000);if(!text)return;const sup=ses.portalMode?ses.supplier:ui.chatSup;if(!sup)return;
  const m={id:rndHex(6),t:new Date().toISOString(),from:ses.role,who:ses.portalMode?sup:(me()?me().name+', ':'')+ROLES[ses.role].label,text};S.chat=S.chat||{};(S.chat[sup]=S.chat[sup]||[]).push(m);S.chat[sup]=S.chat[sup].slice(-300);ui.chatDraft='';
- if(ses.portalMode){pChat.push(m);chatSeen();render();portalSend([{kind:'chat',mid:m.id,text}]).then(ok=>{if(!ok)toast('Message not sent. Check your internet connection.')})}else{chatSeen(sup);save();render()}}
+ if(ses.portalMode){pChat.push(m);chatSeen();render();portalSend([{kind:'chat',mid:m.id,text}]).then(ok=>{if(!ok)toast('Message not sent. Check your internet connection.')})}else{chatSeen(sup);save().then(()=>{clearTimeout(pushT);syncPush()});render()}}
 function vChat(){const port=ses.portalMode;if(!port&&!S.suppliers.length)return head('Supplier chat','')+'<section class="card panel"><p class="muted" style="margin:0">No suppliers yet.</p></section>';
  if(!port&&!S.suppliers.includes(ui.chatSup))ui.chatSup=S.suppliers.slice().sort((a,b)=>chatUnread(b)-chatUnread(a)||((thread(b).slice(-1)[0]||{}).t||'').localeCompare((thread(a).slice(-1)[0]||{}).t||''))[0];
  const sup=port?ses.supplier:ui.chatSup,ms=thread(sup),mine=m=>port?m.from==='supplier':m.from!=='supplier';let day='';
