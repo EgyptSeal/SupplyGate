@@ -484,7 +484,7 @@ function syncDisable(){liveStop();SYNC=null;try{localStorage.removeItem('supplyg
    What the supplier does (confirm, submit shipment) comes back as encrypted messages that internal devices check and apply. */
 const PSEE=/^(Delivery plan|Removed from the delivery plan|Truck |Arrived at gate|Unloading|Quality decision|Received|Rejected by Warehouse|Warehouse rejection withdrawn|PO created|PO quantity changed|Cancelled)/;
 const PFIELDS=['id','pr','flow','po','line','material','category','supplier','qty','poQty','unit','promised','required','requiredTime','priority','part','dest','confirmed','shipment','gate','unload','exit','receipt','quality','whReject','notified','planChanged','planned','docDate','cancelled','entered','enteredAt','matCode','contract'];
-let PORTAL=null,pKeys=null,pBase={},pPending={},pVer=0,pubDone={},inboxSeen=-1,inboxBusy=false;
+let pTries=0,pTimer=null;let PORTAL=null,pKeys=null,pBase={},pPending={},pVer=0,pubDone={},inboxSeen=-1,inboxBusy=false;
 const hexBytes=h=>Uint8Array.from(h.match(/../g).map(x=>parseInt(x,16)));
 const rndHex=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>b.toString(16).padStart(2,'0')).join('');
 async function portalKeys(sec){return{aes:await crypto.subtle.importKey('raw',hexBytes(await sha('sg-portal-key:'+sec)),{name:'AES-GCM'},false,['encrypt','decrypt']),out:'p-out-'+(await sha('sg-portal-out:'+sec)).slice(0,40),pid:(await sha('sg-portal-id:'+sec)).slice(0,16)}}
@@ -496,7 +496,7 @@ function portalView(sup){const pick=r=>{const o={};for(const f of PFIELDS)if(r[f
  return{supplier:sup,chat:thread(sup).slice(-150),records:S.records.filter(r=>r.supplier===sup&&r.po&&!r.cancelled).map(pick),supLoc:{[sup]:S.supLoc[sup]},supInfo:{[sup]:(S.supInfo||{})[sup]},sites:S.sites,rules:S.rules||{},audit:S.audit.filter(e=>e.sup===sup&&PSEE.test(e.text)).slice(0,80).map(e=>({t:e.t,role:e.role,who:e.role==='supplier'?e.who:ROLES[e.role]?ROLES[e.role].label:'',text:e.text,ref:e.ref,sup}))}}
 async function portalPublish(){if(!syncOn()||!ses.key||!S||!S.portal)return;for(const[sup,p]of Object.entries(S.portal)){if(!S.suppliers.includes(sup))continue;try{const view=portalView(sup),h=await sha(JSON.stringify(view));if(pubDone[sup]===h)continue;const ks=await portalKeys(p.s);view.at=new Date().toISOString();if(await pushAny(SYNC,ks.out,JSON.stringify(await pEnc(ks.aes,view))))pubDone[sup]=h}catch(e){}}}
 async function portalOff(sec){try{const ks=await portalKeys(sec);await pushAny(SYNC,ks.out,'{"off":1}')}catch(e){}}
-async function portalLink(sup){const p=S.portal[sup];return location.origin+location.pathname+'#p='+btoa(JSON.stringify({u:SYNC.u,k:SYNC.k,s:p.s,i:await inboxKey(SYNC.w)})).replace(/=+$/,'')}
+async function portalLink(sup){const p=S.portal[sup];return location.origin+location.pathname+'#p='+btoa(JSON.stringify({u:SYNC.u,k:SYNC.k,s:p.s,i:await inboxKey(SYNC.w)})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
 const cleanStr=(x,n)=>String(x==null?'':x).slice(0,n||60);
 function applyPortal(sup,o){const note=(r,text)=>S.audit.unshift({t:new Date().toISOString(),role:'supplier',who:'Supplier ('+sup+')',text,ref:r?(r.po||r.id):'',sup});
  if(o.kind==='hello'){const p=S.portal[sup];p.devs=p.devs||{};if(!p.devs[o.dev]){const first=!Object.keys(p.devs).length;p.devs[o.dev]={first:new Date().toISOString(),ua:cleanStr(o.ua,40)};note(null,'Supplier portal opened on a new device: '+cleanStr(o.ua,40));if(!first)accessAlert(`${sup}: the supplier portal link was opened on another device (${cleanStr(o.ua,40)}). If you did not expect this, reset the link.`)}p.last=new Date().toISOString();return true}
@@ -522,16 +522,16 @@ async function portalSave(){const msgs=[];for(const r of S.records){const b=pBas
  if(msgs.length&&!(await portalSend(msgs)))toast('Could not send. Check your internet connection and try again.')}
 function portalDead(msg){S=null;ses={key:null,salt:null,role:null,supplier:null};$('#modal').innerHTML='';$('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<div><b>SupplyGate</b><div class="muted" style="font-size:13px">Supplier portal</div></div></div><h1 style="font-size:20px">${esc(msg)}</h1><p class="muted" style="margin:0">Ask your contact at the plant for a new portal link.</p></div></div>`}
 async function portalLoad(first){let row;try{if(!first){const v=await rpc('sg_version',{p_k:pKeys.out},PORTAL);if(v===pVer)return}const a=await rpc('sg_pull',{p_k:pKeys.out},PORTAL);row=a&&a[0]}catch(e){if(first)portalDead('Could not reach the server. Check your internet connection and reload.');return}
- if(!row){portalDead('This portal link is not active.');return}let view;try{view=await pDec(pKeys.aes,JSON.parse(row.data))}catch(e){portalDead('This portal link was turned off.');return}pVer=row.version;
+ if(!row){if(first&&(pTries=(pTries||0)+1)<10){setTimeout(()=>portalLoad(true),3000);return}portalDead('This portal link is not active.');return}let view;try{view=await pDec(pKeys.aes,JSON.parse(row.data))}catch(e){portalDead('This portal link was turned off.');return}pVer=row.version;
  if($('#modal').innerHTML&&!first){pVer=-1;return}
  pBase={};for(const r of view.records){pBase[r.id]={confirmed:r.confirmed,shipment:r.shipment};const pd=pPending[r.id];if(pd){if(r.confirmed)delete pd.confirmed;else if(pd.confirmed)r.confirmed=pd.confirmed;if(pd.ship){if(JSON.stringify(r.shipment||null)===pd.ship)delete pd.ship;else r.shipment=JSON.parse(pd.ship)}}r.history=r.history||[]}
  let seen={};try{seen=JSON.parse(localStorage.getItem('supplygate.pseen')||'{}')}catch(e){}
  const ch=(view.chat||[]).slice();pChat=pChat.filter(m=>!ch.some(x=>x.id===m.id));pChat.forEach(m=>ch.push(m));
  S={chat:{[view.supplier]:ch},records:view.records,suppliers:[view.supplier],supLoc:view.supLoc||{},supInfo:view.supInfo||{},sites:view.sites,audit:view.audit||[],rules:view.rules,recent:[],seenSup:seen,seenProc:'',seq:0,users:[]};migrate();
- ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';document.title=view.supplier+' · Beyti Supply Gate';render();if(first)splash(view.supplier)}
+ ses={key:null,salt:null,role:'supplier',supplier:view.supplier,admin:false,user:null,portalMode:true};if(first)ui.view='desk';document.title=view.supplier+' · Beyti Supply Gate';render();if(first){splash(view.supplier);portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);clearInterval(pTimer);pTimer=setInterval(()=>{if(!document.hidden&&S&&ses.portalMode)portalLoad(false)},5000)}}
 async function portalBoot(cfg){PORTAL=cfg;try{localStorage.setItem('supplygate.portal',JSON.stringify(cfg))}catch(e){}pKeys=await portalKeys(cfg.s);
  $('#root').innerHTML=`<div class="lock"><div class="lockbox"><div class="brand">${LOGO(44)}<b>SupplyGate</b></div><p class="muted" style="margin:0">Opening your supplier portal…</p></div></div>`;
- await portalLoad(true);if(S){portalSend([{kind:'hello',dev:devId(),ua:uaShort()}]);setInterval(()=>{if(!document.hidden&&S)portalLoad(false)},5000)}}
+ pTries=0;await portalLoad(true)}
 /* ---------- delivery plan form: one tidy row per delivery, with a running total ---------- */
 function planLayout(r){const frm=$('#frm'),fld=id=>$('#f_'+id).closest('.fld'),tools=frm.querySelector('.tools'),box=document.createElement('div');box.className='planrows';
  [1,2,3,4].forEach(i=>{const row=document.createElement('div');row.className='planrow';row.dataset.i=i;row.hidden=i>1;row.innerHTML=`<div class="pn" aria-hidden="true">${i}</div>`;const d=fld('d'+i),q=fld('q'+i);
@@ -821,8 +821,8 @@ function renderRoles(){
  <div class="roles">${Object.entries(ROLES).map(([k,r])=>`<button class="rolebtn" data-act="role" data-role="${k}"><span class="kico">${ic(r.icon)}</span><span><b>${r.label}</b><span>${r.desc}</span></span></button>`).join('')}</div>
  <div class="fld" id="supPick" hidden><label for="supSel">Supplier company</label><select id="supSel">${S.suppliers.map(s=>`<option>${esc(s)}</option>`).join('')}</select>
  <button class="btn pri" data-act="roleSupplier" style="margin-top:8px">Open supplier portal</button></div>
- <button class="rolebtn" data-act="adminLogin"><span class="kico">${ic('admin')}</span><span><b>Admin</b><span>Signs in with a password. Runs every department and the admin tools.</span></span></button>
- <div class="tools"><button class="btn sm" data-act="lock">Lock</button><label class="btn sm" for="langSel" style="gap:8px">${ic('lang',16)}<select id="langSel" aria-label="Language" style="border:none;background:transparent;font-weight:600">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${PREF.lang===k?'selected':''}>${v}</option>`).join('')}</select></label></div></div></div>`;
+ ${ses.admin?`<button class="rolebtn" data-act="adminBack" style="border-color:var(--mint)"><span class="kico">${ic('admin')}</span><span><b>Admin tools</b><span>You are signed in as Admin. Pick any department above and you stay Admin.</span></span></button>`:`<button class="rolebtn" data-act="adminLogin"><span class="kico">${ic('admin')}</span><span><b>Admin</b><span>Signs in with a password. Runs every department and the admin tools.</span></span></button>`}
+ <div class="tools"><button class="btn sm" data-act="lock">Lock</button>${ses.admin?'<button class="btn sm" data-act="adminOut">Leave Admin</button>':''}<label class="btn sm" for="langSel" style="gap:8px">${ic('lang',16)}<select id="langSel" aria-label="Language" style="border:none;background:transparent;font-weight:600">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${PREF.lang===k?'selected':''}>${v}</option>`).join('')}</select></label></div></div></div>`;
 }
 function lock(){ses={key:null,salt:null,role:null,supplier:null,admin:false,user:null,slots:null};S=null;$('#modal').innerHTML='';renderLock()}
 let idle;function touch(){clearTimeout(idle);if(ses.key)idle=setTimeout(()=>{lock();toast('Locked after '+LOCKMIN+' minutes without activity.')},LOCKMIN*60*1000)}
@@ -1613,7 +1613,9 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  if(a==='admTool'&&ses.admin){adminTool(t.dataset.k);return}
  if(a==='poFold'){ui.fold=ui.fold||{};ui.fold[t.dataset.po]=!ui.fold[t.dataset.po];render();return}
  if(a==='lane'){ui.planF=ui.planF===t.dataset.k?'':t.dataset.k;render();return}
- if(a==='role'){ses.admin=false;if(t.dataset.role==='supplier'){if(!S.suppliers.length){toast('No suppliers yet. Procurement adds them first.');return}$('#supPick').hidden=false;$('#supSel').focus();return}ses.role=t.dataset.role;ses.supplier=null;ui.view='desk';render();return}
+ if(a==='adminBack'&&ses.admin){ses.role=ses.role||'planning';ses.supplier=ses.role==='supplier'?ses.supplier:null;ui.view='admin';render();return}
+ if(a==='adminOut'){ses.admin=false;renderRoles();toast('You left Admin.');return}
+ if(a==='role'){if(t.dataset.role==='supplier'){if(!S.suppliers.length){toast('No suppliers yet. Procurement adds them first.');return}$('#supPick').hidden=false;$('#supSel').focus();return}ses.role=t.dataset.role;ses.supplier=null;ui.view='desk';render();return}
  if(a==='roleSupplier'){ses.role='supplier';ses.supplier=$('#supSel').value;ui.view='desk';render();return}
  if(a==='lock'){lock();return}
  if(a==='mute'){muted=!muted;PREF.sound=muted?'off':'on';applyPrefs();$('#alarm').innerHTML=alarmHtml();return}
@@ -1680,9 +1682,15 @@ document.addEventListener('input',e=>{if(e.target.id==='chatInp')ui.chatDraft=e.
 document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#frm')){const er=$('#'+e.target.id+'_e');if(er)er.textContent='';planSum()}});
 document.addEventListener('keydown',e=>{if(e.target.id==='chatInp'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();chatSend();const i=$('#chatInp');if(i)i.focus();return}if(e.key==='Escape'&&$('#modal').innerHTML)closeSheet();if(e.target.id==='q'&&e.key==='Enter'){remember();if(!LIVE.includes(ui.view)){ui.view='register';render()}else gres(false)}});
 applyPrefs();
-(()=>{let cfg=null;const m=/[#&]p=([A-Za-z0-9+/=]+)/.exec(location.hash);
- try{if(m){cfg=JSON.parse(atob(m[1]));history.replaceState(null,'',location.pathname+location.search)}else if(!store.get())cfg=JSON.parse(localStorage.getItem('supplygate.portal')||'null')}catch(e){cfg=null}
- if(cfg&&cfg.u&&cfg.k&&cfg.s&&cfg.i&&window.crypto&&crypto.subtle)portalBoot(cfg);else{renderLock();bootSync()}})();
+function readPortalHash(){const m=/[#&?]p=([A-Za-z0-9+\/=_%-]+)/.exec(location.hash||'')||/[?&]p=([A-Za-z0-9+\/=_%-]+)/.exec(location.search||'');if(!m)return null;
+ try{const c=JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g,'+').replace(/_/g,'/')));return c&&c.u&&c.k&&c.s&&c.i?c:false}catch(e){return false}}
+function boot(){let cfg=readPortalHash();const linked=cfg!==null;
+ if(linked){try{history.replaceState(null,'',location.pathname)}catch(e){}}
+ else{try{if(!store.get())cfg=JSON.parse(localStorage.getItem('supplygate.portal')||'null')}catch(e){cfg=null}}
+ if(linked&&!cfg){portalDead('This portal link is incomplete.');const p=document.querySelector('.lockbox p');if(p)p.textContent='Part of the link is missing. Copy the whole link again, or ask your contact at the plant to resend it.';return}
+ if(cfg&&cfg.u&&cfg.k&&cfg.s&&cfg.i&&window.crypto&&crypto.subtle){if(ses.key||S){ses={key:null,salt:null,role:null,supplier:null};S=null;$('#modal').innerHTML=''}portalBoot(cfg)}else{renderLock();bootSync()}}
+window.addEventListener('hashchange',()=>{if(readPortalHash()!==null)boot()}); // a supplier link pasted into a tab where the app is already open
+boot();
 </script>
 </body>
 </html>
