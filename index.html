@@ -468,6 +468,14 @@ a,.link{color:var(--mint-ink)}
 .bub.me{background:var(--navy2);color:#fff}:root[data-theme="dark"] .bub.me{background:color-mix(in srgb,var(--mint) 26%,var(--navy2));}
 .splash{background:radial-gradient(900px 600px at 85% 0,color-mix(in srgb,var(--mint) 26%,transparent) 0,transparent 60%),radial-gradient(800px 600px at 0 100%,#1E3956 0,transparent 60%),#0F1E31}
 .splash .who2{background:color-mix(in srgb,var(--mint) 18%,transparent);border-color:color-mix(in srgb,var(--mint) 50%,transparent);color:#CFF5E8}.splash .roadln span{color:var(--mint)}
+
+/* map page: no blur layers over the 3D canvas (they force the browser to redo the blur every frame) */
+button.ml.trk,.hud span,.mapinfo,.zoom button,#maphint{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+#vbody[data-view="map"] .card{-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--surface)}
+body:has(#vbody[data-view="map"])::after{display:none}
+#map3d,.mapbox canvas{touch-action:none}
+.zoom button.on{background:var(--mint);color:var(--on-accent)}
+button.ml.trk{transition:box-shadow .2s,border-color .2s;contain:layout style}button.ml.trk:hover{box-shadow:0 0 0 2px var(--mint),0 6px 16px rgba(0,0,0,.35)}
 </style>
 </head>
 <body>
@@ -1360,7 +1368,7 @@ function vMap(){const all=mapTrips(),ts=all.filter(x=>x.t),miss=[...new Set(all.
  `<div class="card" style="padding:1px"><div class="map3d" id="map3d"><canvas id="mapc" role="img" aria-label="3D map of northern Egypt with ${ts.length} inbound trucks"></canvas><div id="maplabels"></div>
  <div class="hud"><span>${road} on the road</span><span>${atGate} inside a site</span><span>${wait} waiting to leave</span><span id="mapod" class="${od?'warn':''}">${od?'Warning: '+plural(od,'truck')+' past the arrival window':'0 overdue'}</span><span id="maphint">Drag to turn, tap a truck</span></div>
  <div id="mapinfo" class="mapinfo" hidden></div>
- <div class="zoom"><button data-act="mz" data-d="-1" aria-label="Zoom in">+</button><button data-act="mz" data-d="1" aria-label="Zoom out">−</button><button data-act="mr">Reset</button></div></div>
+ <div class="zoom"><button data-act="mz" data-d="-1" aria-label="Zoom in">+</button><button data-act="mz" data-d="1" aria-label="Zoom out">−</button><button data-act="mr">Reset</button><button data-act="mtour" id="mtour">▶ Tour</button></div></div>
  <div class="maplegend"><span><b>Trailer colour and truck size = load</b></span><span><i style="background:#7fd0ff"></i>Small load, under 5 t</span><span><i style="background:#ffc24d"></i>Half truck, 5 to 15 t</span><span><i style="background:#4656d8"></i>Full truck, over 15 t</span><span><b>Ring and cab = status</b></span><span><i style="background:#1fa97f"></i>On time</span><span><i style="background:#f09a00"></i>At risk or waiting for QC</span><span><i style="background:#2d7ff9"></i>Unloading</span><span><i style="background:#e5392b"></i>Overdue or rejected</span></div></div>
  ${miss.length&&ses.role!=='supplier'?`<div class="banner">${esc(miss.join(', '))} ${miss.length>1?'have':'has'} no location yet, so ${miss.length>1?'their trucks are':'its trucks are'} not on the map. Procurement sets it on the Accuracy page.</div>`:''}
  <section class="card panel"><h2>Inbound trucks</h2>${ts.length?ts.map(x=>tripCard(x.r,x.t)).join(''):'<p class="muted" style="margin:0">No shipments are on the way. Trucks appear here as soon as a supplier submits a shipment.</p>'}</section>
@@ -1393,7 +1401,7 @@ function initMap(){
  const box=$('#map3d'),cv=$('#mapc'),lab=$('#maplabels'),info=$('#mapinfo'),M=window.SG_MAP;if(!box)return;
  const fail=()=>box.insertAdjacentHTML('beforeend','<div class="mapmsg">The 3D map could not start in this browser. The list below still shows every truck and its expected time.</div>');
  if(!window.THREE||!M){fail();return}
- let renderer;try{renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true})}catch(e){fail();return}
+ let renderer;try{renderer=new THREE.WebGLRenderer({canvas:cv,antialias:(devicePixelRatio||1)<2,alpha:true,powerPreference:'high-performance'})}catch(e){fail();return}
  renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.shadowMap.autoUpdate=false; // shadows are drawn once, the buildings never move
  const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
  const K=4,LON0=30.8,LAT0=30.35,TOP=.21,SX=.862*K;const P=(lon,lat,y)=>new THREE.Vector3((lon-LON0)*SX,y===undefined?TOP:y,-(lat-LAT0)*K);
@@ -1423,11 +1431,13 @@ function initMap(){
  const labels=[];const addLabel=(text,pos,cls,id)=>{const el=document.createElement(id?'button':'div');el.className='ml '+(cls||'');el.textContent=text;if(id){el.dataset.act='msel';el.dataset.id=id}lab.appendChild(el);const o={el,pos};labels.push(o);return o};
  const sites=S.sites.map(x=>({x,pos:P(x.lon,x.lat)})),rings=[];
  sites.forEach(st=>{const ring=new THREE.Mesh(new THREE.RingGeometry(.26,.295,48),new THREE.MeshBasicMaterial({color:0x2f9e7f,transparent:true,side:THREE.DoubleSide,depthWrite:false}));ring.rotation.x=-Math.PI/2;ring.position.copy(st.pos).y+=.02;scene.add(ring);rings.push(ring);addLabel(st.x.name,st.pos.clone().setY(TOP+.46),'fac')});
+ // moving chevrons along every active route, pointing at the plant
+ const flowTex=(()=>{const c=document.createElement('canvas');c.width=32;c.height=64;const g=c.getContext('2d');g.strokeStyle='#fff';g.lineWidth=5;g.lineCap='round';g.globalAlpha=.9;g.beginPath();g.moveTo(5,40);g.lineTo(16,22);g.lineTo(27,40);g.stroke();const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t})();
  const loadOf=r=>{const q=+((r.shipment||{}).qty||r.qty)||0,kg=/^(t|ton|tons|tonne)$/i.test(r.unit)?q*1000:q;return /^(kg|l|t|ton|tons|tonne|litre|liter)$/i.test(r.unit)?(kg>=15000?2:kg>=5000?1:0):1},LOADS=[['Small load',0x7fd0ff,.82],['Half truck',0xffc24d,1],['Full truck',0x4656d8,1.22]];
  const items=mapTrips().filter(x=>x.t),trucks=[],used={},curves={};
  const COL={ok:0x1fa97f,wait:0x6f86a3,late:0xe5392b,risk:0xf09a00};
  items.forEach(({r,t,st})=>{const key=t.overdue?'late':st==='submitted'?'wait':(r.required&&r.shipment.eta>r.required)?'risk':'ok',ck=t.loc+'|'+t.site.id;let cu=curves[ck];
-  if(!cu){const path=routePts(t.loc,t.site);cu=curves[ck]={curve:new THREE.CatmullRomCurve3(path.map(p=>P(p[0],p[1],TOP+.014)),false,'centripetal'),n:0};cu.curve.arcLengthDivisions=800;cu.line=ribbon([path],.1,TOP+.005,COL[key],.5);
+  if(!cu){const path=routePts(t.loc,t.site);cu=curves[ck]={curve:new THREE.CatmullRomCurve3(path.map(p=>P(p[0],p[1],TOP+.014)),false,'centripetal'),n:0};cu.curve.arcLengthDivisions=800;cu.line=ribbon([path],.1,TOP+.005,COL[key],.5);cu.flow=roadMesh([path],RW*.5,TOP+.0098,flowTex);cu.flow.material=new THREE.MeshBasicMaterial({map:flowTex,transparent:true,depthWrite:false,color:COL[key],blending:THREE.AdditiveBlending,side:THREE.DoubleSide});
    if(!used[t.loc]){used[t.loc]=1;addLabel(t.loc,P(LOCS[t.loc][0],LOCS[t.loc][1],TOP+.3))}}
   const n=++cu.n,g=new THREE.Group();scene.add(g);
   const halo=new THREE.Mesh(new THREE.RingGeometry(.1,.132,32),new THREE.MeshBasicMaterial({color:COL[key],transparent:true,opacity:.95,side:THREE.DoubleSide,depthWrite:false}));halo.rotation.x=-Math.PI/2;halo.position.y=.012;g.add(halo);
@@ -1451,6 +1461,20 @@ function initMap(){
   const blocks=new THREE.InstancedMesh(new THREE.BoxGeometry(.02,.02,.02),new THREE.MeshStandardMaterial({color:0xe9e3d8,roughness:.8}),420);let b=0,guard=0;
   while(b<420&&guard++<20000){const u=M.urban[Math.floor(rnd()*M.urban.length)];if(!u||u.length<3)continue;let x0=99,x1=0,y0=99,y1=0;for(const q of u){x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0]);y0=Math.min(y0,q[1]);y1=Math.max(y1,q[1])}const lo=x0+rnd()*(x1-x0),la=y0+rnd()*(y1-y0);if(!inPoly(lo,la,u))continue;const h=.5+rnd()*2.2;dm.position.copy(P(lo,la,TOP+.01*h));dm.scale.set(.6+rnd(),h,.6+rnd());dm.rotation.y=rnd();dm.updateMatrix();blocks.setMatrixAt(b++,dm.matrix)}blocks.count=b;blocks.castShadow=true;scene.add(blocks)}
  [['Cairo–Alexandria Desert Road',30.42,30.5],['Agricultural Road',30.78,30.93]].forEach(q=>addLabel(q[0],P(q[1],q[2],TOP+.03),'road'));
+ // everyday traffic on the highways, drifting clouds and a beacon on the plant
+ const HC0=P(30.6,30.42,0),dm2=new THREE.Object3D(),cars=[],carMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(.011,.008,.022),new THREE.MeshStandardMaterial({roughness:.5}),44);let ambient=()=>{};
+ if(!still){const long=major.map(c=>({c,n:c.length})).filter(x=>x.n>=6).sort((a,b)=>b.n-a.n).slice(0,16),cols=[0xf4f6f8,0xcfd6de,0x2b3644,0xd9483b,0xf2c230,0x3f7fd9];let sd=5;const rnd=()=>(sd=(sd*16807)%2147483647)/2147483647;
+  const cvs=long.map(x=>new THREE.CatmullRomCurve3(x.c.map(q=>P(q[0],q[1],TOP+.013))));
+  for(let i=0;i<44&&cvs.length;i++){const cv2=cvs[i%cvs.length],len=cv2.getLength();cars.push({cv:cv2,p:rnd(),sp:(.05+rnd()*.05)/Math.max(len,.5),dir:i%2?1:-1,lane:RW*(.14+.22*(i%3>0))});carMesh.setColorAt(i,new THREE.Color(cols[i%cols.length]))}
+  carMesh.count=cars.length;carMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);scene.add(carMesh);
+  const ct=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');for(let i=0;i<7;i++){const x=30+rnd()*68,y=44+rnd()*40,r=18+rnd()*20,gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(255,255,255,.85)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill()}return new THREE.CanvasTexture(c)})();
+  const clouds=[];for(let i=0;i<7;i++){const m=new THREE.Sprite(new THREE.SpriteMaterial({map:ct,transparent:true,opacity:.5,depthWrite:false,fog:false}));m.scale.set(1.6+rnd()*1.4,1+rnd()*.7,1);m.position.set(HC0.x-9+rnd()*18,1.5+rnd()*.7,HC0.z-6+rnd()*10);m.userData.s=.05+rnd()*.06;scene.add(m);clouds.push(m)}
+  const bt=(()=>{const c=document.createElement('canvas');c.width=8;c.height=128;const g=c.getContext('2d'),gr=g.createLinearGradient(0,128,0,0);gr.addColorStop(0,'rgba(120,235,200,.75)');gr.addColorStop(1,'rgba(120,235,200,0)');g.fillStyle=gr;g.fillRect(0,0,8,128);return new THREE.CanvasTexture(c)})();
+  const beam=new THREE.Mesh(new THREE.CylinderGeometry(.03,.05,1.5,16,1,true),new THREE.MeshBasicMaterial({map:bt,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide}));beam.position.copy(sites[0].pos);beam.position.y=TOP+.95;scene.add(beam);
+  ambient=(tt,dt)=>{flowTex.offset.y=-(tt*1.6%1);
+   for(let i=0;i<cars.length;i++){const k=cars[i];k.p=(k.p+k.sp*dt*k.dir+1)%1;k.cv.getPointAt(k.p,dm2.position);k.cv.getPointAt((k.p+.004*k.dir+1)%1,v3);const dx=v3.x-dm2.position.x,dz=v3.z-dm2.position.z,l=Math.hypot(dx,dz)||1;dm2.position.x+=-dz/l*k.lane;dm2.position.z+=dx/l*k.lane;dm2.rotation.y=Math.atan2(dx,dz);dm2.updateMatrix();carMesh.setMatrixAt(i,dm2.matrix)}carMesh.instanceMatrix.needsUpdate=true;
+   const far=Math.min(1,Math.max(0,(cur.rad-3)/5));for(const m of clouds){m.position.x+=m.userData.s*dt;if(m.position.x>HC0.x+10)m.position.x=HC0.x-10;m.material.opacity=.5*far}
+   beam.material.opacity=.55+.35*Math.sin(tt*2.2);beam.rotation.y=tt*.6}}
  const NM={'Bur Said':'Port Said','El Mansura':'Mansoura','Dumyat':'Damietta','Ismaïlia':'Ismailia','Damanhûr':'Damanhur','Rashid':'Rosetta'};
  M.places.forEach(pl=>{if(pl[0]==='Giza'||pl[0]==='Beni Suef')return;const nm=NM[pl[0]]||pl[0];if(Object.keys(used).some(u=>u.includes(nm)))return;addLabel(nm,P(pl[1],pl[2],TOP+(pl[3]>1e6?.3:.1)))});
  loadModels().then(root=>{if(ctx.dead)return;
@@ -1461,7 +1485,7 @@ function initMap(){
   const dress=(k,col)=>{const L=LOADS[k.load],m=get('Truck',(k.parked?.015:.0105)*L[2]);m.traverse(x=>{if(!x.isMesh)return;x.castShadow=false;const nm=x.material&&x.material.name;if(nm==='CabPaint'){x.material=x.material.clone();x.material.color.setHex(col);k.paint=x.material}else if(nm==='White'){x.material=x.material.clone();x.material.color.setHex(L[1])}});k.g.add(m)};
   trucks.forEach(k=>dress(k,COL[k.key]));parked.forEach(k=>dress(k,k.col));renderer.shadowMap.needsUpdate=true});
  const home=()=>({az:0,pol:.58,rad:cam.aspect<1?15.5:9.6}),HC=P(30.6,30.42,0);let cur=home(),tgt=home();const C=HC.clone();
- const size=()=>{const w=box.clientWidth,h=box.clientHeight;renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();const hm=home();if(!ctx.touched&&!ctx.sel){tgt.rad=hm.rad;cur.rad=hm.rad}};
+ let PR=Math.min(devicePixelRatio||1,1.5),PRMAX=PR,slow=0,fast=0,ema=16;const size=()=>{const w=box.clientWidth,h=box.clientHeight;renderer.setPixelRatio(PR);renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();const hm=home();if(!ctx.touched&&!ctx.sel){tgt.rad=hm.rad;cur.rad=hm.rad}};
  const card=()=>{const k=ctx.sel;if(!k){info.hidden=true;return}
   if(k.parked){info.hidden=false;const g0=k.r.gate||{};info.innerHTML=`<b>${esc(k.r.material)}</b><span>${esc(k.r.supplier)} · PO ${esc(k.r.po)} · ${fmtQ((k.r.shipment||{}).qty||k.r.qty,esc(k.r.unit))} · ${LOADS[k.load][0]}</span><span>Parked at ${esc(k.site.name)}</span><span><b style="color:#${k.col.toString(16).padStart(6,'0')}">${k.txt}</b></span><div class="tools"><button class="btn sm" data-act="open" data-id="${k.r.id}">Open delivery</button><button class="btn sm" data-act="msel" data-id="">Full map</button></div>`;return}
   const t=trip(k.r);if(!t)return;info.hidden=false;
@@ -1469,33 +1493,41 @@ function initMap(){
  const hint=$('#maphint');
  const ctx=mapCtx={renderer,dead:false,touched:false,hudT:0,sel:null,placing:false,zoom:d=>{ctx.touched=true;tgt.rad=Math.min(20,Math.max(2.2,tgt.rad+d*(tgt.rad>8?3:1.2)))},reset:()=>{ctx.touched=false;ctx.sel=null;tgt=home();card()},
   place:()=>{ctx.placing=true;ctx.sel=null;card();hint.textContent='Tap the map where the location is';hint.classList.add('warn');box.classList.add('placing');cv.style.cursor='crosshair'},
+  tour:()=>{const all=trucks.concat(parked),b=$('#mtour');if(!all.length){toast('No trucks to tour right now.');return}ctx.touring=!ctx.touring;if(b){b.textContent=ctx.touring?'■ Stop tour':'▶ Tour';b.classList.toggle('on',ctx.touring)}if(ctx.touring){ctx.tourI=-1;ctx.tourNext()}else ctx.reset()},
+  tourNext:()=>{const all=trucks.concat(parked);if(!all.length){ctx.touring=false;return}ctx.tourI=(ctx.tourI+1)%all.length;ctx.tourAt=performance.now();ctx.select(all[ctx.tourI].r.id);tgt.rad=2.9;tgt.pol=1.0},
   select:id=>{ctx.sel=trucks.find(k=>k.r.id===id)||parked.find(k=>k.r.id===id)||null;if(ctx.sel){tgt.rad=3.4;tgt.pol=.95;ctx.touched=true}else{const h=home();tgt.rad=h.rad;tgt.pol=h.pol}card()}};
  size();new ResizeObserver(size).observe(box);
  let drag=null,moved=0;const ray=new THREE.Raycaster(),m2=new THREE.Vector2(),ground=new THREE.Plane(new THREE.Vector3(0,1,0),-TOP);
- cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,touch:e.pointerType==='touch'};moved=0;cv.setPointerCapture(e.pointerId);if(!ctx.placing)cv.style.cursor='grabbing'});
+ cv.addEventListener('pointerdown',e=>{if(ctx.touring)ctx.tour();drag={x:e.clientX,y:e.clientY,touch:e.pointerType==='touch'};moved=0;cv.setPointerCapture(e.pointerId);if(!ctx.placing)cv.style.cursor='grabbing'});
  cv.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;moved+=Math.abs(dx)+Math.abs(dy);tgt.az-=dx*.006;if(!drag.touch)tgt.pol=Math.min(1.35,Math.max(.3,tgt.pol-dy*.004));drag.x=e.clientX;drag.y=e.clientY;ctx.touched=true});
  cv.addEventListener('pointerup',e=>{if(drag&&moved<6){const b=cv.getBoundingClientRect();m2.set((e.clientX-b.left)/b.width*2-1,-(e.clientY-b.top)/b.height*2+1);ray.setFromCamera(m2,cam);
    if(ctx.placing){const h=ray.ray.intersectPlane(ground,new THREE.Vector3());if(h){const lon=h.x/SX+LON0,lat=-h.z/K+LAT0;if(lon>28.4&&lon<33.2&&lat>28.9&&lat<31.9){ctx.placing=false;box.classList.remove('placing');hint.textContent='Drag to turn, tap a truck';hint.classList.remove('warn');siteForm(null,+lon.toFixed(3),+lat.toFixed(3))}else toast('That point is outside the map. Tap on the land.')}}
    else{const hit=trucks.concat(parked).map(k=>[k,ray.intersectObject(k.g,true)[0]]).filter(x=>x[1]).sort((a,b)=>a[1].distance-b[1].distance)[0];if(hit)ctx.select(hit[0].r.id)}}drag=null;cv.style.cursor=ctx.placing?'crosshair':'grab'});
  cv.addEventListener('pointercancel',()=>{drag=null;cv.style.cursor='grab'});
- const v3=new THREE.Vector3(),v4=new THREE.Vector3();let last=performance.now();
+ const v3=new THREE.Vector3(),v4=new THREE.Vector3();let last=performance.now();const t0=last;if(!still){cur.rad=tgt.rad*2.4;cur.pol=.22;cur.az=-.9} // opening fly-in
  let onScreen=true;if(window.IntersectionObserver)new IntersectionObserver(e=>{onScreen=e[0].isIntersecting}).observe(box);
- function tick(now){if(ctx.dead||!cv.isConnected)return;if(now-last<32||document.hidden||!onScreen){requestAnimationFrame(tick);return}const dt=Math.min(.05,(now-last)/1000);last=now;
-  const s=1-Math.exp(-dt*4.5);cur.az+=(tgt.az-cur.az)*s;cur.pol+=(tgt.pol-cur.pol)*s;cur.rad+=(tgt.rad-cur.rad)*s;C.lerp(ctx.sel?ctx.sel.g.position:HC,s);
+ function tick(now){if(ctx.dead||!cv.isConnected)return;if(document.hidden||!onScreen){last=now;requestAnimationFrame(tick);return}const ms=now-last,dt=Math.min(.05,ms/1000);last=now;
+  // keep it smooth: if frames run slow, draw fewer pixels; if there is headroom, sharpen again
+  ema+=(ms-ema)*.08;if(ema>24){fast=0;if(++slow>50&&PR>.7){PR=Math.max(.7,PR-.2);slow=0;size()}}else if(ema<13){slow=0;if(++fast>300&&PR<PRMAX){PR=Math.min(PRMAX,PR+.15);fast=0;size()}}else{slow=0;fast=0}
+  if(!still&&!ctx.touched&&!ctx.sel&&!ctx.placing&&now-t0>3200)tgt.az=Math.sin((now-t0)/1000*.1)*.14;
+  if(ctx.touring){tgt.az+=dt*.16;if(now-ctx.tourAt>7000)ctx.tourNext()}
+  const s=1-Math.exp(-dt*(now-t0<3000?1.7:4.5));cur.az+=(tgt.az-cur.az)*s;cur.pol+=(tgt.pol-cur.pol)*s;cur.rad+=(tgt.rad-cur.rad)*s;C.lerp(ctx.sel?ctx.sel.g.position:HC,s);
   cam.position.set(C.x+cur.rad*Math.sin(cur.pol)*Math.sin(cur.az),C.y+cur.rad*Math.cos(cur.pol),C.z+cur.rad*Math.sin(cur.pol)*Math.cos(cur.az));cam.lookAt(C);
   const tt=now/1000;if(!still){wave.offset.x=tt*.012;wave.offset.y=tt*.007}rings.forEach((ring,i)=>{const u=((tt+i*.7)%2.6)/2.6;ring.scale.setScalar(1+u*1.2);ring.material.opacity=still?.6:.75*(1-u)});
   for(const k of parked)if(k.pulse&&!still)k.pad.material.opacity=.55+.4*Math.abs(Math.sin(tt*k.pulse*.6));
-  for(const k of trucks){const t=trip(k.r);if(!t)continue;const tp=Math.min(t.p,.95);
+  ambient(tt,dt);
+  for(const k of trucks){if(!k.t||tt-k.tAt>1.5){k.t=trip(k.r);k.tAt=tt}const t=k.t;if(!t)continue;const tp=Math.min(t.p,.95);
    if(still){k.p=tp}else{const a=14*(tp-k.p)-7.5*k.v;k.v+=a*dt;k.p=Math.min(1,Math.max(0,k.p+k.v*dt))} // spring-damper toward the estimated position
    k.curve.getPointAt(k.p,k.g.position);k.curve.getPointAt(Math.min(1,k.p+.006),v3);v4.subVectors(v3,k.g.position);if(v4.lengthSq()>1e-9){v4.normalize();k.g.position.x+=-v4.z*k.lane;k.g.position.z+=v4.x*k.lane;v3.x+=-v4.z*k.lane;v3.z+=v4.x*k.lane;v3.y=k.g.position.y;k.g.lookAt(v3)}
-   k.label.pos.copy(k.g.position).y+=t.overdue?.42:.2;
+   if(!still)k.g.position.y+=Math.sin(tt*11+k.lane*900)*.0012;k.label.pos.copy(k.g.position).y+=t.overdue?.42:.2;
    if(t.overdue&&(!k.od||tt-k.lt>20)){k.od=true;k.lt=tt;k.label.el.querySelector('.st').textContent='overdue '+fmtDur(t.lateMin);k.label.el.classList.add('warn');if(k.line)k.line.material.color.set(0xe5392b);k.halo.material.color.set(0xe5392b);if(k.paint)k.paint.color.setHex(0xe5392b)}
    k.warn.visible=k.wring.visible=t.overdue;if(t.overdue){k.warn.position.copy(k.g.position);k.warn.position.y+=.28+(still?0:Math.abs(Math.sin(tt*4))*.05);k.warn.rotation.y=tt*2;k.wring.position.copy(k.g.position);k.wring.position.y=TOP+.03;const u=(tt%1.2)/1.2;k.wring.scale.setScalar(1+u*2.2);k.wring.material.opacity=still?.7:.85*(1-u)}}
   if(tt-ctx.hudT>2){ctx.hudT=tt;const n=trucks.filter(k=>k.od).length,el=$('#mapod');if(el){el.textContent=n?'Warning: '+plural(n,'truck')+' past the arrival window':'0 overdue';el.classList.toggle('warn',n>0)}card()}
   renderer.render(scene,cam);const w=box.clientWidth,h=box.clientHeight;
-  const placed=[];for(const l of labels){v3.copy(l.pos).project(cam);let x=(v3.x*.5+.5)*w,y=(-v3.y*.5+.5)*h;const trk=l.el.classList.contains('trk');
+  const camKey=cur.az.toFixed(3)+cur.pol.toFixed(3)+cur.rad.toFixed(2)+C.x.toFixed(2)+C.z.toFixed(2)+w,moved2=camKey!==ctx.camKey;ctx.camKey=camKey;
+  const placed=[];for(const l of labels){if(!moved2&&!l.el.classList.contains('trk'))continue;v3.copy(l.pos).project(cam);let x=(v3.x*.5+.5)*w,y=(-v3.y*.5+.5)*h;const trk=l.el.classList.contains('trk');
    if(trk){for(let n=0;n<4&&placed.some(q=>Math.abs(q[0]-x)<150&&Math.abs(q[1]-y)<38);n++)y-=40;placed.push([x,y])}
-   l.el.style.display=v3.z>1?'none':'';l.el.style.transform=`translate(-50%,-100%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`}
+   const hide=v3.z>1;if(l.hid!==hide){l.hid=hide;l.el.style.display=hide?'none':''}if(!hide)l.el.style.transform=`translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-100%)`}
   requestAnimationFrame(tick)}
  requestAnimationFrame(tick);
 }
@@ -1851,6 +1883,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(
  if(a==='delSite'&&canSites()&&+t.dataset.i>0){const x=S.sites[+t.dataset.i],n=S.records.filter(r=>isOpen(r)&&siteOf(r)===x).length;if(n){toast(`${plural(n,'open delivery')} still ${n===1?'goes':'go'} to ${x.name}. Move them to another site first.`);return}
   form('Remove '+x.name+'?','Past deliveries keep their history. New plans can no longer use this site.',[],'Remove site',(v,c)=>{if(c)return{};S.sites=S.sites.filter(y=>y!==x);log(null,'Delivery site removed: '+x.name)});return}
  if(a==='msel'){if(mapCtx)mapCtx.select(t.dataset.id);return}
+ if(a==='mtour'){if(mapCtx)mapCtx.tour();return}
  if(a==='mz'||a==='mr'){if(mapCtx)a==='mr'?mapCtx.reset():mapCtx.zoom(+t.dataset.d);return}
  if(a==='clearSample'){form('Remove sample data?','All sample deliveries, suppliers and log entries will be deleted so you can enter real data.',[],'Remove sample data',(v,c)=>{if(c)return{};const keep={rules:S.rules,adminHash:S.adminHash,users:S.users,devices:S.devices,access:S.access};S=seed(false);Object.assign(S,keep);migrate();ui.view='import';toast('Sample data removed. Import your suppliers and orders from SAP to start.')});return}
 });
